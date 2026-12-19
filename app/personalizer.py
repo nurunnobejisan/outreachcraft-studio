@@ -140,9 +140,9 @@ def build_fallback_message(
     loc = extract_location_hint(address)
     location_clause = f" in zona {loc}" if loc else ""
     safe_name = (business_name or "la vostra attività").strip()
-    rendered = template.format(
-        business_name=safe_name,
-        location_clause=location_clause,
+    rendered = (
+        template.replace("{business_name}", safe_name)
+        .replace("{location_clause}", location_clause)
     )
     return resolve_spintax(rendered, rng=rng)
 
