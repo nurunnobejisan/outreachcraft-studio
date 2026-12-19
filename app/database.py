@@ -145,13 +145,13 @@ class Database:
                 CREATE INDEX IF NOT EXISTS idx_leads_campaign ON leads(campaign_id);
                 CREATE INDEX IF NOT EXISTS idx_leads_phone ON leads(cleaned_phone);
                 CREATE INDEX IF NOT EXISTS idx_leads_status ON leads(status);
-                CREATE INDEX IF NOT EXISTS idx_leads_sentiment ON leads(reply_sentiment);
                 CREATE INDEX IF NOT EXISTS idx_sequences_lead ON sequences(lead_id);
                 CREATE INDEX IF NOT EXISTS idx_sequences_status ON sequences(status);
                 """
             )
             # Safe migrations for pre-v2 outreach.db files
             self._ensure_lead_columns(conn)
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_leads_sentiment ON leads(reply_sentiment);")
 
     def _ensure_lead_columns(self, conn: sqlite3.Connection) -> None:
         existing = {
