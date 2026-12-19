@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>OutreachCraft Studio v2 — Multi-Channel Italian Outreach</title>
+  <title>OutreachCraft Studio v3 — Agency &amp; Scale Edition</title>
   <script src="https://cdn.tailwindcss.com"></script>
   <script defer src="https://cdn.jsdelivr.net/npm/alpinejs@3.14.3/dist/cdn.min.js"></script>
   <script src="https://unpkg.com/lucide@0.454.0/dist/umd/lucide.min.js"></script>
@@ -31,9 +31,9 @@
         <div>
           <div class="flex items-center gap-2">
             <h1 class="text-sm sm:text-base font-bold tracking-tight text-slate-900">OutreachCraft Studio</h1>
-            <span class="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 border border-indigo-200">v2</span>
+            <span class="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 border border-indigo-200">v3</span>
           </div>
-          <p class="text-[11px] text-slate-500">WhatsApp + Follow-Ups + Sheets + Sentiment + Email &amp; Booking</p>
+          <p class="text-[11px] text-slate-500">Agency &amp; Scale &bull; WhatsApp + Auditor + Follow-Ups + Sheets + Sentiment + Booking</p>
         </div>
       </div>
 
@@ -412,7 +412,7 @@
         testReply: { lead_id: 1, reply_text: '' }, lastAnalysis: null,
         searchQuery: '', isDragging: false, isLoadingPreview: false,
         stats: { total: 0, mobile: 0, landline: 0, invalid: 0, duplicates: 0, included: 0 },
-        config: { name: 'Italian Local Outreach v2', phone_filter: 'mobile_only', custom_prefix: '', offer_selector: 'auto', execution_mode: 'auto_send', use_ollama: true, ollama_model: 'qwen3.5:9b', min_delay: 28, max_delay: 52, batch_size: 15, daily_cap: 40 },
+        config: { name: 'Italian Local Outreach v3', phone_filter: 'mobile_only', custom_prefix: '', offer_selector: 'auto', execution_mode: 'auto_send', use_ollama: true, ollama_model: 'qwen3.5:9b', min_delay: 28, max_delay: 52, batch_size: 15, daily_cap: 40 },
 
         get isWorkerBusy() { return ['starting','waiting_qr','running','paused','cooldown','stopping'].includes(this.workerState); },
         get filteredLeads() {
