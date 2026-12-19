@@ -59,6 +59,13 @@ COLUMN_PATTERNS: Dict[str, List[str]] = {
         "categoria",
         "settore",
     ],
+    "email": [
+        "email address",
+        "email",
+        "e-mail",
+        "mail",
+        "contatto email",
+    ],
 }
 
 
@@ -90,6 +97,7 @@ def auto_detect_columns(columns: List[str]) -> Dict[str, Optional[str]]:
         "website": None,
         "address": None,
         "category": None,
+        "email": None,
     }
 
     for field, patterns in COLUMN_PATTERNS.items():

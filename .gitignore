@@ -1,11 +1,17 @@
 # WhatsApp Web persistent session
 wa_session/
 
-# Local SQLite database
+# Local SQLite databases
 *.db
 *.db-journal
 *.db-wal
 *.db-shm
+
+# Secrets & Google credentials
+credentials.json
+token.json
+.env
+.env.local
 
 # Python
 __pycache__/
@@ -17,13 +23,9 @@ venv/
 env/
 .pytest_cache/
 
-# Environment & OS
-.env
-.env.local
+# OS & misc
 .DS_Store
 Thumbs.db
-
-# Temp uploads / exports
 uploads/
 exports/
 *.log

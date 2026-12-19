@@ -1,7 +1,8 @@
-"""SQLite persistence layer for OutreachCraft Studio.
+"""SQLite persistence layer for OutreachCraft Studio v2.
 
-Handles campaign history, lead deduplication, daily send counts,
-and real-time row status tracking.
+Stores campaigns, leads (with follow-up, sentiment, email fallback, and booking
+tracking fields), contact deduplication history, runtime settings, events,
+and Google Sheets sync state.
 """
 
 from __future__ import annotations
@@ -11,6 +12,8 @@ import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set
+
+from app.config import AppSettings
 
 DEFAULT_DB_PATH = Path("outreach.db")
 
@@ -24,7 +27,7 @@ def _today_utc_prefix() -> str:
 
 
 class Database:
-    """Thread-friendly SQLite manager using short-lived connections."""
+    """Thread-friendly SQLite manager using short-lived WAL connections."""
 
     def __init__(self, db_path: Path | str = DEFAULT_DB_PATH) -> None:
         self.db_path = Path(db_path)
@@ -69,12 +72,25 @@ class Database:
                     website TEXT NOT NULL DEFAULT '',
                     address TEXT NOT NULL DEFAULT '',
                     category TEXT NOT NULL DEFAULT '',
+                    email TEXT NOT NULL DEFAULT '',
                     detected_angle TEXT NOT NULL DEFAULT '',
                     italian_message TEXT NOT NULL DEFAULT '',
                     generation_source TEXT NOT NULL DEFAULT 'template',
                     status TEXT NOT NULL DEFAULT 'Queued',
                     error_message TEXT NOT NULL DEFAULT '',
                     included INTEGER NOT NULL DEFAULT 1,
+                    followup_step INTEGER NOT NULL DEFAULT 0,
+                    followup_status TEXT NOT NULL DEFAULT 'None',
+                    next_followup_at TEXT,
+                    reply_sentiment TEXT NOT NULL DEFAULT '',
+                    reply_snippet TEXT NOT NULL DEFAULT '',
+                    replied_at TEXT,
+                    email_fallback_status TEXT NOT NULL DEFAULT 'None',
+                    email_sent_at TEXT,
+                    booking_clicks INTEGER NOT NULL DEFAULT 0,
+                    booking_status TEXT NOT NULL DEFAULT 'Not Booked',
+                    booked_at TEXT,
+                    sheet_row_number INTEGER,
                     raw_data_json TEXT NOT NULL DEFAULT '{}',
                     sent_at TEXT,
                     updated_at TEXT NOT NULL,
@@ -90,12 +106,121 @@ class Database:
                     last_contacted_at TEXT NOT NULL
                 );
 
+                CREATE TABLE IF NOT EXISTS sequences (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    lead_id INTEGER NOT NULL,
+                    step INTEGER NOT NULL,
+                    scheduled_for TEXT NOT NULL,
+                    message_text TEXT NOT NULL DEFAULT '',
+                    status TEXT NOT NULL DEFAULT 'Scheduled',
+                    executed_at TEXT,
+                    created_at TEXT NOT NULL,
+                    FOREIGN KEY (lead_id) REFERENCES leads(id) ON DELETE CASCADE
+                );
+
+                CREATE TABLE IF NOT EXISTS events (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    lead_id INTEGER,
+                    event_type TEXT NOT NULL,
+                    detail TEXT NOT NULL DEFAULT '',
+                    created_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS settings (
+                    key TEXT PRIMARY KEY,
+                    value_json TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS sheet_sync_state (
+                    id INTEGER PRIMARY KEY CHECK (id = 1),
+                    sheet_id TEXT NOT NULL DEFAULT '',
+                    tab_name TEXT NOT NULL DEFAULT 'Leads',
+                    last_synced_at TEXT,
+                    last_inbound_count INTEGER NOT NULL DEFAULT 0,
+                    last_outbound_count INTEGER NOT NULL DEFAULT 0,
+                    last_error TEXT NOT NULL DEFAULT ''
+                );
+
                 CREATE INDEX IF NOT EXISTS idx_leads_campaign ON leads(campaign_id);
                 CREATE INDEX IF NOT EXISTS idx_leads_phone ON leads(cleaned_phone);
                 CREATE INDEX IF NOT EXISTS idx_leads_status ON leads(status);
+                CREATE INDEX IF NOT EXISTS idx_leads_sentiment ON leads(reply_sentiment);
+                CREATE INDEX IF NOT EXISTS idx_sequences_lead ON sequences(lead_id);
+                CREATE INDEX IF NOT EXISTS idx_sequences_status ON sequences(status);
                 """
             )
+            # Safe migrations for pre-v2 outreach.db files
+            self._ensure_lead_columns(conn)
 
+    def _ensure_lead_columns(self, conn: sqlite3.Connection) -> None:
+        existing = {
+            row["name"]
+            for row in conn.execute("PRAGMA table_info(leads)").fetchall()
+        }
+        additions = {
+            "email": "TEXT NOT NULL DEFAULT ''",
+            "followup_step": "INTEGER NOT NULL DEFAULT 0",
+            "followup_status": "TEXT NOT NULL DEFAULT 'None'",
+            "next_followup_at": "TEXT",
+            "reply_sentiment": "TEXT NOT NULL DEFAULT ''",
+            "reply_snippet": "TEXT NOT NULL DEFAULT ''",
+            "replied_at": "TEXT",
+            "email_fallback_status": "TEXT NOT NULL DEFAULT 'None'",
+            "email_sent_at": "TEXT",
+            "booking_clicks": "INTEGER NOT NULL DEFAULT 0",
+            "booking_status": "TEXT NOT NULL DEFAULT 'Not Booked'",
+            "booked_at": "TEXT",
+            "sheet_row_number": "INTEGER",
+        }
+        for col, ddl in additions.items():
+            if col not in existing:
+                conn.execute(f"ALTER TABLE leads ADD COLUMN {col} {ddl}")
+
+    # ── Settings ─────────────────────────────────────────────────────────────
+    def get_settings(self) -> AppSettings:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT value_json FROM settings WHERE key = 'app_settings'"
+            ).fetchone()
+            if not row:
+                return AppSettings()
+            try:
+                data = json.loads(row["value_json"])
+                return AppSettings(**data)
+            except Exception:
+                return AppSettings()
+
+    def save_settings(self, settings: AppSettings) -> None:
+        now = _utc_now_iso()
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO settings (key, value_json, updated_at)
+                VALUES ('app_settings', ?, ?)
+                ON CONFLICT(key) DO UPDATE SET
+                    value_json = excluded.value_json,
+                    updated_at = excluded.updated_at
+                """,
+                (settings.model_dump_json(), now),
+            )
+
+    # ── Events ───────────────────────────────────────────────────────────────
+    def log_event(self, event_type: str, detail: str = "", lead_id: Optional[int] = None) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                "INSERT INTO events (lead_id, event_type, detail, created_at) VALUES (?, ?, ?, ?)",
+                (lead_id, event_type, detail, _utc_now_iso()),
+            )
+
+    def get_recent_events(self, limit: int = 50) -> List[Dict[str, Any]]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM events ORDER BY id DESC LIMIT ?", (limit,)
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    # ── Campaigns ────────────────────────────────────────────────────────────
     def create_campaign(
         self,
         name: str,
@@ -167,49 +292,87 @@ class Database:
             ).fetchall()
             return [dict(r) for r in rows]
 
-    def insert_leads(self, campaign_id: int, leads: List[Dict[str, Any]]) -> None:
+    # ── Leads ────────────────────────────────────────────────────────────────
+    def insert_leads(self, campaign_id: int, leads: List[Dict[str, Any]]) -> List[int]:
         now = _utc_now_iso()
-        rows = [
-            (
-                campaign_id,
-                lead.get("row_index", idx),
-                lead.get("business_name", ""),
-                lead.get("raw_phone", ""),
-                lead.get("cleaned_phone", ""),
-                lead.get("number_type", "Invalid"),
-                lead.get("website", ""),
-                lead.get("address", ""),
-                lead.get("category", ""),
-                lead.get("detected_angle", ""),
-                lead.get("italian_message", ""),
-                lead.get("generation_source", "template"),
-                lead.get("status", "Queued"),
-                lead.get("error_message", ""),
-                1 if lead.get("included", True) else 0,
-                json.dumps(lead.get("raw_data", {}), ensure_ascii=False),
-                lead.get("sent_at"),
-                now,
-            )
-            for idx, lead in enumerate(leads)
-        ]
+        inserted_ids: List[int] = []
         with self._connect() as conn:
-            conn.executemany(
-                """
-                INSERT INTO leads (
-                    campaign_id, row_index, business_name, raw_phone, cleaned_phone,
-                    number_type, website, address, category, detected_angle,
-                    italian_message, generation_source, status, error_message,
-                    included, raw_data_json, sent_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                rows,
-            )
+            for idx, lead in enumerate(leads):
+                cur = conn.execute(
+                    """
+                    INSERT INTO leads (
+                        campaign_id, row_index, business_name, raw_phone, cleaned_phone,
+                        number_type, website, address, category, email, detected_angle,
+                        italian_message, generation_source, status, error_message,
+                        included, sheet_row_number, raw_data_json, sent_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        campaign_id,
+                        lead.get("row_index", idx + 1),
+                        lead.get("business_name", ""),
+                        lead.get("raw_phone", ""),
+                        lead.get("cleaned_phone", ""),
+                        lead.get("number_type", "Invalid"),
+                        lead.get("website", ""),
+                        lead.get("address", ""),
+                        lead.get("category", ""),
+                        lead.get("email", ""),
+                        lead.get("detected_angle", ""),
+                        lead.get("italian_message", ""),
+                        lead.get("generation_source", "template"),
+                        lead.get("status", "Queued"),
+                        lead.get("error_message", ""),
+                        1 if lead.get("included", True) else 0,
+                        lead.get("sheet_row_number"),
+                        json.dumps(lead.get("raw_data", {}), ensure_ascii=False),
+                        lead.get("sent_at"),
+                        now,
+                    ),
+                )
+                inserted_ids.append(int(cur.lastrowid))
+        return inserted_ids
+
+    def get_lead(self, lead_id: int) -> Optional[Dict[str, Any]]:
+        with self._connect() as conn:
+            row = conn.execute("SELECT * FROM leads WHERE id = ?", (lead_id,)).fetchone()
+            return dict(row) if row else None
+
+    def find_lead_by_phone(self, cleaned_phone: str) -> Optional[Dict[str, Any]]:
+        if not cleaned_phone:
+            return None
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM leads WHERE cleaned_phone = ? ORDER BY id DESC LIMIT 1",
+                (cleaned_phone,),
+            ).fetchone()
+            return dict(row) if row else None
 
     def get_campaign_leads(self, campaign_id: int) -> List[Dict[str, Any]]:
         with self._connect() as conn:
             rows = conn.execute(
                 "SELECT * FROM leads WHERE campaign_id = ? ORDER BY row_index ASC",
                 (campaign_id,),
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def get_all_leads(self, limit: int = 300) -> List[Dict[str, Any]]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM leads ORDER BY id DESC LIMIT ?", (limit,)
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def get_leads_with_replies(self, limit: int = 200) -> List[Dict[str, Any]]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT * FROM leads
+                WHERE reply_sentiment != '' OR reply_snippet != ''
+                ORDER BY COALESCE(replied_at, updated_at) DESC
+                LIMIT ?
+                """,
+                (limit,),
             ).fetchall()
             return [dict(r) for r in rows]
 
@@ -277,6 +440,153 @@ class Database:
                     (italian_message, now, lead_id),
                 )
 
+    def update_lead_reply(self, lead_id: int, sentiment: str, snippet: str) -> None:
+        now = _utc_now_iso()
+        with self._connect() as conn:
+            conn.execute(
+                """
+                UPDATE leads
+                SET reply_sentiment = ?, reply_snippet = ?, replied_at = ?, updated_at = ?
+                WHERE id = ?
+                """,
+                (sentiment, snippet[:500], now, now, lead_id),
+            )
+
+    def update_lead_email(self, lead_id: int, email: str, status: str) -> None:
+        now = _utc_now_iso()
+        sent_at = now if status == "Sent" else None
+        with self._connect() as conn:
+            conn.execute(
+                """
+                UPDATE leads
+                SET email = CASE WHEN ? != '' THEN ? ELSE email END,
+                    email_fallback_status = ?,
+                    email_sent_at = COALESCE(?, email_sent_at),
+                    updated_at = ?
+                WHERE id = ?
+                """,
+                (email, email, status, sent_at, now, lead_id),
+            )
+
+    def increment_booking_click(self, lead_id: int) -> int:
+        now = _utc_now_iso()
+        with self._connect() as conn:
+            conn.execute(
+                """
+                UPDATE leads
+                SET booking_clicks = booking_clicks + 1, updated_at = ?
+                WHERE id = ?
+                """,
+                (now, lead_id),
+            )
+            row = conn.execute(
+                "SELECT booking_clicks FROM leads WHERE id = ?", (lead_id,)
+            ).fetchone()
+            return int(row["booking_clicks"]) if row else 0
+
+    def mark_lead_booked(self, lead_id: int) -> None:
+        now = _utc_now_iso()
+        with self._connect() as conn:
+            conn.execute(
+                """
+                UPDATE leads
+                SET booking_status = 'Booked',
+                    booked_at = ?,
+                    followup_status = 'Cancelled (Booked)',
+                    next_followup_at = NULL,
+                    updated_at = ?
+                WHERE id = ?
+                """,
+                (now, now, lead_id),
+            )
+            conn.execute(
+                "UPDATE sequences SET status = 'Cancelled' WHERE lead_id = ? AND status = 'Scheduled'",
+                (lead_id,),
+            )
+
+    # ── Follow-Up Sequences ──────────────────────────────────────────────────
+    def create_sequence_step(
+        self, lead_id: int, step: int, scheduled_for: str, message_text: str
+    ) -> int:
+        now = _utc_now_iso()
+        with self._connect() as conn:
+            cur = conn.execute(
+                """
+                INSERT INTO sequences (lead_id, step, scheduled_for, message_text, status, created_at)
+                VALUES (?, ?, ?, ?, 'Scheduled', ?)
+                """,
+                (lead_id, step, scheduled_for, message_text, now),
+            )
+            conn.execute(
+                """
+                UPDATE leads
+                SET followup_status = 'Scheduled',
+                    next_followup_at = COALESCE(next_followup_at, ?),
+                    updated_at = ?
+                WHERE id = ?
+                """,
+                (scheduled_for, now, lead_id),
+            )
+            return int(cur.lastrowid)
+
+    def cancel_lead_sequences(self, lead_id: int, reason: str = "Cancelled") -> int:
+        now = _utc_now_iso()
+        with self._connect() as conn:
+            cur = conn.execute(
+                "UPDATE sequences SET status = 'Cancelled' WHERE lead_id = ? AND status = 'Scheduled'",
+                (lead_id,),
+            )
+            conn.execute(
+                """
+                UPDATE leads
+                SET followup_status = ?, next_followup_at = NULL, updated_at = ?
+                WHERE id = ?
+                """,
+                (reason, now, lead_id),
+            )
+            return cur.rowcount
+
+    def mark_sequence_executed(self, sequence_id: int, lead_id: int, step: int) -> None:
+        now = _utc_now_iso()
+        with self._connect() as conn:
+            conn.execute(
+                "UPDATE sequences SET status = 'Sent', executed_at = ? WHERE id = ?",
+                (now, sequence_id),
+            )
+            next_row = conn.execute(
+                """
+                SELECT scheduled_for FROM sequences
+                WHERE lead_id = ? AND status = 'Scheduled'
+                ORDER BY step ASC LIMIT 1
+                """,
+                (lead_id,),
+            ).fetchone()
+            followup_status = "Scheduled" if next_row else "Completed"
+            next_at = next_row["scheduled_for"] if next_row else None
+            conn.execute(
+                """
+                UPDATE leads
+                SET followup_step = ?, followup_status = ?, next_followup_at = ?, updated_at = ?
+                WHERE id = ?
+                """,
+                (step, followup_status, next_at, now, lead_id),
+            )
+
+    def list_sequences(self, limit: int = 100) -> List[Dict[str, Any]]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT s.*, l.business_name, l.cleaned_phone, l.reply_sentiment, l.booking_status
+                FROM sequences s
+                JOIN leads l ON l.id = s.lead_id
+                ORDER BY s.scheduled_for ASC
+                LIMIT ?
+                """,
+                (limit,),
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    # ── Counts & Deduplication ───────────────────────────────────────────────
     def get_contacted_phones(self) -> Set[str]:
         with self._connect() as conn:
             rows = conn.execute(
@@ -289,8 +599,7 @@ class Database:
         with self._connect() as conn:
             row = conn.execute(
                 """
-                SELECT COUNT(*) AS cnt
-                FROM leads
+                SELECT COUNT(*) AS cnt FROM leads
                 WHERE status IN ('Sent', 'Drafted')
                   AND sent_at IS NOT NULL
                   AND sent_at LIKE ?
@@ -298,3 +607,58 @@ class Database:
                 (f"{prefix}%",),
             ).fetchone()
             return int(row["cnt"]) if row else 0
+
+    def get_emails_sent_today_count(self) -> int:
+        prefix = _today_utc_prefix()
+        with self._connect() as conn:
+            row = conn.execute(
+                """
+                SELECT COUNT(*) AS cnt FROM leads
+                WHERE email_fallback_status = 'Sent'
+                  AND email_sent_at IS NOT NULL
+                  AND email_sent_at LIKE ?
+                """,
+                (f"{prefix}%",),
+            ).fetchone()
+            return int(row["cnt"]) if row else 0
+
+    # ── Sheet Sync State ─────────────────────────────────────────────────────
+    def get_sheet_sync_state(self) -> Dict[str, Any]:
+        with self._connect() as conn:
+            row = conn.execute("SELECT * FROM sheet_sync_state WHERE id = 1").fetchone()
+            return dict(row) if row else {
+                "id": 1,
+                "sheet_id": "",
+                "tab_name": "Leads",
+                "last_synced_at": None,
+                "last_inbound_count": 0,
+                "last_outbound_count": 0,
+                "last_error": "",
+            }
+
+    def update_sheet_sync_state(
+        self,
+        sheet_id: str,
+        tab_name: str,
+        inbound_count: int,
+        outbound_count: int,
+        last_error: str = "",
+    ) -> None:
+        now = _utc_now_iso()
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO sheet_sync_state (
+                    id, sheet_id, tab_name, last_synced_at,
+                    last_inbound_count, last_outbound_count, last_error
+                ) VALUES (1, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET
+                    sheet_id = excluded.sheet_id,
+                    tab_name = excluded.tab_name,
+                    last_synced_at = excluded.last_synced_at,
+                    last_inbound_count = excluded.last_inbound_count,
+                    last_outbound_count = excluded.last_outbound_count,
+                    last_error = excluded.last_error
+                """,
+                (sheet_id, tab_name, now, inbound_count, outbound_count, last_error),
+            )

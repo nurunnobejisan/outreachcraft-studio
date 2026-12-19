@@ -1,43 +1,48 @@
-"""FastAPI application entry point for OutreachCraft Studio."""
+"""FastAPI application entry point for OutreachCraft Studio v2."""
 
 from __future__ import annotations
 
-from pathlib import Path
+from contextlib import asynccontextmanager
 from typing import Any, Dict, List, Optional
 
 from fastapi import FastAPI, File, HTTPException, UploadFile
-from fastapi.responses import FileResponse, Response
+from fastapi.responses import FileResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
+from app.booking import record_click_and_get_destination
+from app.config import AppSettings, DB_PATH, SESSION_DIR, STATIC_DIR
 from app.database import Database
+from app.email_fallback import send_fallback_email_for_lead
 from app.exporter import export_leads_csv, export_leads_xlsx
-from app.parser import (
-    auto_detect_columns,
-    load_dataframe,
-    parse_leads_from_dataframe,
-)
+from app.parser import auto_detect_columns, load_dataframe, parse_leads_from_dataframe
 from app.personalizer import (
     DEFAULT_OLLAMA_MODEL,
     check_ollama_health,
     detect_service_angle,
     generate_italian_pitch,
 )
+from app.scheduler import FollowUpScheduler, is_within_business_hours
+from app.sentiment import process_incoming_reply
+from app.sheets_sync import sync_google_sheet_two_way
 from app.worker import CampaignWorker
 
-BASE_DIR = Path(__file__).resolve().parent.parent
-STATIC_DIR = BASE_DIR / "static"
+db = Database(DB_PATH)
+worker = CampaignWorker(db=db, session_dir=SESSION_DIR)
+followup_scheduler = FollowUpScheduler(db=db)
 
-app = FastAPI(title="OutreachCraft Studio", version="1.0.0")
-db = Database(BASE_DIR / "outreach.db")
-worker = CampaignWorker(db=db, session_dir=BASE_DIR / "wa_session")
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    followup_scheduler.start()
+    yield
+    followup_scheduler.shutdown()
+
+
+app = FastAPI(title="OutreachCraft Studio v2", version="2.0.0", lifespan=lifespan)
 
 # In-memory cache of the most recently uploaded spreadsheet for column remapping.
-_uploaded_cache: Dict[str, Any] = {
-    "filename": "",
-    "df": None,
-    "columns": [],
-}
+_uploaded_cache: Dict[str, Any] = {"filename": "", "df": None, "columns": []}
 
 if STATIC_DIR.exists():
     app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
@@ -76,6 +81,12 @@ class LeadMessageUpdate(BaseModel):
     detected_angle: Optional[str] = None
 
 
+class ReplyAnalyzeRequest(BaseModel):
+    lead_id: int
+    reply_text: str
+    use_ollama: bool = True
+
+
 @app.get("/")
 async def index() -> FileResponse:
     return FileResponse(str(STATIC_DIR / "index.html"))
@@ -83,16 +94,45 @@ async def index() -> FileResponse:
 
 @app.get("/api/health")
 async def health() -> Dict[str, Any]:
-    ollama_ok = await check_ollama_health()
+    cfg = db.get_settings()
+    ollama_ok = await check_ollama_health(cfg.ollama_url)
     return {
         "status": "ok",
+        "version": "2.0.0",
         "ollama_online": ollama_ok,
-        "ollama_model": DEFAULT_OLLAMA_MODEL,
+        "ollama_model": cfg.ollama_model,
         "sent_today": db.get_sent_today_count(),
+        "emails_sent_today": db.get_emails_sent_today_count(),
+        "within_business_hours": is_within_business_hours(
+            tz_name=cfg.timezone,
+            start_str=cfg.business_hour_start,
+            end_str=cfg.business_hour_end,
+        ),
         "worker_state": worker.state,
     }
 
 
+# ── Settings ─────────────────────────────────────────────────────────────────
+@app.get("/api/settings")
+async def get_settings() -> Dict[str, Any]:
+    return db.get_settings().masked_dict()
+
+
+@app.put("/api/settings")
+async def update_settings(payload: Dict[str, Any]) -> Dict[str, Any]:
+    current = db.get_settings().model_dump()
+    for key, val in payload.items():
+        if key == "smtp_pass" and val == "••••••••":
+            continue
+        if key in current:
+            current[key] = val
+    updated = AppSettings(**current)
+    db.save_settings(updated)
+    db.log_event("settings_updated", "Updated runtime settings.")
+    return updated.masked_dict()
+
+
+# ── Upload / Preview / Campaign Start ────────────────────────────────────────
 @app.post("/api/upload")
 async def upload_file(file: UploadFile = File(...)) -> Dict[str, Any]:
     filename = file.filename or "leads.csv"
@@ -170,7 +210,6 @@ async def preview_campaign(req: PreviewRequest) -> Dict[str, Any]:
             )
             preview_count += 1
         else:
-            # Fast template preview for remaining rows
             pitch = await generate_italian_pitch(
                 business_name=lead["business_name"],
                 address=lead["address"],
@@ -182,11 +221,7 @@ async def preview_campaign(req: PreviewRequest) -> Dict[str, Any]:
             lead["italian_message"] = pitch["italian_message"]
             lead["generation_source"] = "template"
 
-    return {
-        "stats": stats,
-        "leads": leads[:200],
-        "previews": previews,
-    }
+    return {"stats": stats, "leads": leads[:200], "previews": previews}
 
 
 @app.post("/api/campaigns/start")
@@ -243,7 +278,12 @@ async def start_campaign(req: CampaignCreateRequest) -> Dict[str, Any]:
         batch_size=req.batch_size,
         daily_cap=req.daily_cap,
     )
-    db.insert_leads(campaign_id, leads)
+    inserted_ids = db.insert_leads(campaign_id, leads)
+
+    # Enroll eligible leads in follow-up sequences
+    for lead_id, lead in zip(inserted_ids, leads):
+        if lead["included"] and lead["status"] == "Queued":
+            followup_scheduler.enroll_lead(lead_id, lead["business_name"])
 
     started = await worker.start_campaign(
         campaign_id=campaign_id,
@@ -270,8 +310,7 @@ async def get_campaign(campaign_id: int) -> Dict[str, Any]:
     campaign = db.get_campaign(campaign_id)
     if not campaign:
         raise HTTPException(status_code=404, detail="Campaign not found")
-    leads = db.get_campaign_leads(campaign_id)
-    return {"campaign": campaign, "leads": leads}
+    return {"campaign": campaign, "leads": db.get_campaign_leads(campaign_id)}
 
 
 @app.patch("/api/leads/{lead_id}")
@@ -280,6 +319,7 @@ async def update_lead_message(lead_id: int, body: LeadMessageUpdate) -> Dict[str
     return {"status": "updated", "lead_id": lead_id}
 
 
+# ── Worker Controls ──────────────────────────────────────────────────────────
 @app.get("/api/worker/status")
 async def worker_status() -> Dict[str, Any]:
     status = worker.get_status()
@@ -306,6 +346,74 @@ async def worker_stop() -> Dict[str, str]:
     return {"state": worker.state}
 
 
+# ── Module 1: Follow-Up Sequences ────────────────────────────────────────────
+@app.get("/api/followups")
+async def list_followups() -> Dict[str, Any]:
+    return {"sequences": db.list_sequences(limit=150)}
+
+
+@app.post("/api/followups/{lead_id}/cancel")
+async def cancel_followups(lead_id: int) -> Dict[str, Any]:
+    count = followup_scheduler.cancel_for_lead(lead_id, reason="Cancelled (Manual)")
+    return {"cancelled": count}
+
+
+# ── Module 2: Google Sheets Sync ─────────────────────────────────────────────
+@app.get("/api/sheets/status")
+async def sheets_status() -> Dict[str, Any]:
+    return db.get_sheet_sync_state()
+
+
+@app.post("/api/sheets/sync")
+async def sheets_sync_now() -> Dict[str, Any]:
+    return sync_google_sheet_two_way(db)
+
+
+# ── Module 3: Inbox & Sentiment Analysis ─────────────────────────────────────
+@app.get("/api/inbox")
+async def get_inbox() -> Dict[str, Any]:
+    return {
+        "replies": db.get_leads_with_replies(limit=200),
+        "events": db.get_recent_events(limit=40),
+    }
+
+
+@app.post("/api/inbox/analyze")
+async def analyze_reply(req: ReplyAnalyzeRequest) -> Dict[str, Any]:
+    return await process_incoming_reply(
+        db=db,
+        lead_id=req.lead_id,
+        reply_text=req.reply_text,
+        use_ollama=req.use_ollama,
+    )
+
+
+# ── Module 4: Email Fallback ─────────────────────────────────────────────────
+@app.post("/api/email-fallback/run/{lead_id}")
+async def run_email_fallback(lead_id: int) -> Dict[str, Any]:
+    return await send_fallback_email_for_lead(db, lead_id)
+
+
+# ── Module 5: Booking Link Redirect & Conversion Toggle ──────────────────────
+@app.get("/b/{lead_id}")
+async def booking_redirect(lead_id: int) -> RedirectResponse:
+    dest = record_click_and_get_destination(db, lead_id)
+    if not dest:
+        raise HTTPException(status_code=404, detail="Booking URL not configured.")
+    return RedirectResponse(url=dest, status_code=302)
+
+
+@app.post("/api/leads/{lead_id}/book")
+async def mark_booked(lead_id: int) -> Dict[str, Any]:
+    lead = db.get_lead(lead_id)
+    if not lead:
+        raise HTTPException(status_code=404, detail="Lead not found")
+    db.mark_lead_booked(lead_id)
+    db.log_event("booking_confirmed", f"{lead.get('business_name', lead_id)} marked as Booked.", lead_id=lead_id)
+    return {"status": "Booked", "lead_id": lead_id}
+
+
+# ── Export ───────────────────────────────────────────────────────────────────
 @app.get("/api/campaigns/{campaign_id}/export/{fmt}")
 async def export_campaign(campaign_id: int, fmt: str) -> Response:
     campaign = db.get_campaign(campaign_id)
