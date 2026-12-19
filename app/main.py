@@ -10,12 +10,17 @@ from fastapi.responses import FileResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
+from app.accounts import calculate_warmup_daily_cap
+from app.analytics import compute_ab_variant_metrics
+from app.auditor import audit_website
 from app.booking import record_click_and_get_destination
-from app.config import AppSettings, DB_PATH, SESSION_DIR, STATIC_DIR
+from app.config import AppSettings, AUDITS_DIR, DB_PATH, SESSION_DIR, STATIC_DIR
 from app.database import Database
 from app.email_fallback import send_fallback_email_for_lead
 from app.exporter import export_leads_csv, export_leads_xlsx
+from app.inbox import generate_copilot_drafts
 from app.parser import auto_detect_columns, load_dataframe, parse_leads_from_dataframe
+from app.pdf_audit import generate_italian_audit_pdf
 from app.personalizer import (
     DEFAULT_OLLAMA_MODEL,
     check_ollama_health,
@@ -25,6 +30,7 @@ from app.personalizer import (
 from app.scheduler import FollowUpScheduler, is_within_business_hours
 from app.sentiment import process_incoming_reply
 from app.sheets_sync import sync_google_sheet_two_way
+from app.webhooks import dispatch_webhook
 from app.worker import CampaignWorker
 
 db = Database(DB_PATH)
@@ -39,7 +45,7 @@ async def lifespan(_app: FastAPI):
     followup_scheduler.shutdown()
 
 
-app = FastAPI(title="OutreachCraft Studio v2", version="2.0.0", lifespan=lifespan)
+app = FastAPI(title="OutreachCraft Studio v3", version="3.0.0", lifespan=lifespan)
 
 # In-memory cache of the most recently uploaded spreadsheet for column remapping.
 _uploaded_cache: Dict[str, Any] = {"filename": "", "df": None, "columns": []}
@@ -437,3 +443,68 @@ async def export_campaign(campaign_id: int, fmt: str) -> Response:
             headers={"Content-Disposition": f'attachment; filename="{safe_name}.xlsx"'},
         )
     raise HTTPException(status_code=400, detail="Unsupported format. Use 'csv' or 'xlsx'.")
+
+
+# ── v3: Live Website Auditor & 1-Page Italian PDF ────────────────────────────
+class AuditRequest(BaseModel):
+    website_url: str = ""
+    business_name: str = "Business"
+    lead_id: Optional[int] = None
+
+
+@app.post("/api/audit")
+async def run_live_audit(req: AuditRequest) -> Dict[str, Any]:
+    return await audit_website(req.website_url)
+
+
+@app.get("/api/audit/{lead_id}/pdf")
+async def download_audit_pdf(lead_id: int) -> FileResponse:
+    lead = db.get_lead(lead_id)
+    if not lead:
+        raise HTTPException(status_code=404, detail="Lead not found")
+    audit_data = await audit_website(lead.get("website", ""))
+    pdf_path = generate_italian_audit_pdf(
+        lead_id=lead_id,
+        business_name=lead.get("business_name", f"Lead #{lead_id}"),
+        website=lead.get("website", ""),
+        audit_data=audit_data,
+        output_dir=AUDITS_DIR,
+    )
+    return FileResponse(
+        str(pdf_path),
+        media_type="application/pdf",
+        filename=f"audit_{lead_id}.pdf",
+    )
+
+
+# ── v3: A/B Pitch Testing & Conversion Analytics ─────────────────────────────
+@app.get("/api/analytics/{campaign_id}")
+async def campaign_analytics(campaign_id: int) -> Dict[str, Any]:
+    leads = db.get_campaign_leads(campaign_id)
+    return {"variants": compute_ab_variant_metrics(leads)}
+
+
+# ── v3: Reply Co-Pilot Drafts ────────────────────────────────────────────────
+@app.get("/api/inbox/{lead_id}/copilot")
+async def inbox_copilot(lead_id: int) -> Dict[str, Any]:
+    lead = db.get_lead(lead_id)
+    if not lead:
+        raise HTTPException(status_code=404, detail="Lead not found")
+    cfg = db.get_settings()
+    booking_link = f"{cfg.public_base_url.rstrip('/')}/b/{lead_id}"
+    drafts = generate_copilot_drafts(
+        sentiment=lead.get("reply_sentiment") or "Question",
+        business_name=lead.get("business_name", ""),
+        booking_link=booking_link,
+    )
+    return {"lead_id": lead_id, "sentiment": lead.get("reply_sentiment"), "drafts": drafts}
+
+
+# ── v3: Outbound Webhook Test ────────────────────────────────────────────────
+@app.post("/api/webhooks/test")
+async def test_webhook() -> Dict[str, Any]:
+    return await dispatch_webhook(
+        db,
+        event_name="webhook.test",
+        payload={"message": "OutreachCraft Studio v3 webhook check"},
+    )

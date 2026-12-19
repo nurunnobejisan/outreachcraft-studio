@@ -1,5 +1,9 @@
-# WhatsApp Web persistent session
+# Multi-account WhatsApp Web persistent sessions
 wa_session/
+wa_sessions/
+
+# Generated 1-page mini-audit PDFs
+audits/
 
 # Local SQLite databases
 *.db
