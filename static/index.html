@@ -1,0 +1,628 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>OutreachCraft Studio — Italian WhatsApp Outreach</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script defer src="https://cdn.jsdelivr.net/npm/alpinejs@3.14.3/dist/cdn.min.js"></script>
+  <script src="https://unpkg.com/lucide@0.454.0/dist/umd/lucide.min.js"></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />
+  <style>
+    body {
+      font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+      background-color: #F8FAFC;
+      color: #0F172A;
+    }
+    .font-mono { font-family: 'JetBrains Mono', monospace; }
+    .card {
+      background: #FFFFFF;
+      border: 1px solid #E2E8F0;
+      border-radius: 0.75rem;
+      box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+    }
+    .console-scroll::-webkit-scrollbar { width: 6px; height: 6px; }
+    .console-scroll::-webkit-scrollbar-thumb { background: #334155; border-radius: 3px; }
+    [x-cloak] { display: none !important; }
+  </style>
+</head>
+<body class="min-h-screen antialiased" x-data="outreachApp()" x-init="init()">
+
+  <!-- Top Navigation Bar -->
+  <header class="sticky top-0 z-30 bg-white/95 backdrop-blur border-b border-slate-200">
+    <div class="max-w-7xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
+      <div class="flex items-center gap-3">
+        <div class="w-9 h-9 rounded-lg bg-gradient-to-br from-emerald-500 to-indigo-600 flex items-center justify-center text-white shadow-sm">
+          <i data-lucide="send" class="w-4 h-4"></i>
+        </div>
+        <div>
+          <h1 class="text-sm sm:text-base font-bold tracking-tight text-slate-900">OutreachCraft Studio</h1>
+          <p class="text-[11px] text-slate-500">WhatsApp Web Outreach &bull; 100% Italian AI Personalizer</p>
+        </div>
+      </div>
+
+      <div class="flex items-center gap-2 sm:gap-3">
+        <div class="hidden sm:flex items-center gap-2 px-2.5 py-1 rounded-full text-xs font-medium border"
+             :class="ollamaOnline ? 'bg-emerald-50 text-emerald-700 border-emerald-200' : 'bg-amber-50 text-amber-700 border-amber-200'">
+          <span class="w-1.5 h-1.5 rounded-full" :class="ollamaOnline ? 'bg-emerald-500' : 'bg-amber-500'"></span>
+          <span x-text="ollamaOnline ? 'Ollama qwen3.5:9b' : 'Spintax Fallback'"></span>
+        </div>
+
+        <div class="px-2.5 py-1 rounded-full text-xs font-medium border bg-slate-50 text-slate-700 border-slate-200">
+          Today: <span class="font-semibold text-slate-900" x-text="sentToday"></span>/<span x-text="config.daily_cap"></span>
+        </div>
+
+        <span class="px-2.5 py-1 rounded-full text-xs font-semibold uppercase tracking-wide"
+              :class="{
+                'bg-slate-100 text-slate-600': workerState === 'idle',
+                'bg-indigo-100 text-indigo-700': ['starting','waiting_qr','running'].includes(workerState),
+                'bg-amber-100 text-amber-700': ['paused','cooldown','stopping'].includes(workerState),
+                'bg-emerald-100 text-emerald-700': workerState === 'completed',
+                'bg-rose-100 text-rose-700': workerState === 'error'
+              }"
+              x-text="workerState"></span>
+      </div>
+    </div>
+  </header>
+
+  <main class="max-w-7xl mx-auto px-4 sm:px-6 py-6 space-y-6">
+
+    <!-- KPI Summary Row -->
+    <section class="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3">
+      <div class="card p-4">
+        <p class="text-xs font-medium text-slate-500">Total Leads</p>
+        <p class="mt-1 text-2xl font-bold text-slate-900" x-text="kpi.total"></p>
+      </div>
+      <div class="card p-4">
+        <p class="text-xs font-medium text-slate-500">Valid Mobile</p>
+        <p class="mt-1 text-2xl font-bold text-indigo-600" x-text="kpi.mobile"></p>
+      </div>
+      <div class="card p-4">
+        <p class="text-xs font-medium text-slate-500">Sent / Drafted</p>
+        <p class="mt-1 text-2xl font-bold text-emerald-600" x-text="kpi.sent"></p>
+      </div>
+      <div class="card p-4">
+        <p class="text-xs font-medium text-slate-500">No WhatsApp</p>
+        <p class="mt-1 text-2xl font-bold text-amber-600" x-text="kpi.noWhatsapp"></p>
+      </div>
+      <div class="card p-4">
+        <p class="text-xs font-medium text-slate-500">Failed</p>
+        <p class="mt-1 text-2xl font-bold text-rose-600" x-text="kpi.failed"></p>
+      </div>
+      <div class="card p-4">
+        <p class="text-xs font-medium text-slate-500">Est. Time</p>
+        <p class="mt-1 text-xl font-bold text-slate-900" x-text="estimatedTime"></p>
+      </div>
+    </section>
+
+    <!-- Upload & Configuration Grid -->
+    <section class="grid grid-cols-1 lg:grid-cols-12 gap-6">
+
+      <!-- Left: File Importer + Column Mapper -->
+      <div class="lg:col-span-5 card p-5 space-y-4">
+        <div class="flex items-center justify-between">
+          <h2 class="text-sm font-semibold text-slate-900 flex items-center gap-2">
+            <i data-lucide="file-spreadsheet" class="w-4 h-4 text-indigo-600"></i>
+            1. Import Leads (.csv / .xlsx)
+          </h2>
+          <span x-show="uploadedFilename" class="text-xs text-emerald-700 font-medium bg-emerald-50 px-2 py-0.5 rounded-full" x-text="uploadedFilename"></span>
+        </div>
+
+        <label class="block border-2 border-dashed rounded-xl p-6 text-center cursor-pointer transition"
+               :class="isDragging ? 'border-indigo-500 bg-indigo-50/50' : 'border-slate-300 hover:border-indigo-400 hover:bg-slate-50'"
+               @dragover.prevent="isDragging = true"
+               @dragleave.prevent="isDragging = false"
+               @drop.prevent="handleDrop($event)">
+          <input type="file" accept=".csv,.xlsx,.xls" class="hidden" @change="handleFileSelect($event)" />
+          <i data-lucide="upload-cloud" class="w-7 h-7 text-slate-400 mx-auto mb-2"></i>
+          <p class="text-sm font-medium text-slate-700">Drop Google Maps CSV or Excel file</p>
+          <p class="text-xs text-slate-400 mt-1">Auto-maps Place Name, Phone, Website, Address &amp; Category</p>
+        </label>
+
+        <!-- Auto Column Mapper -->
+        <div x-show="columns.length > 0" x-cloak class="space-y-3 pt-2 border-t border-slate-100">
+          <p class="text-xs font-semibold uppercase tracking-wider text-slate-500">Column Mapping</p>
+          <div class="grid grid-cols-2 gap-3 text-xs">
+            <div>
+              <label class="block text-slate-600 font-medium mb-1">Business Name</label>
+              <select x-model="mapping.business_name" class="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 bg-white">
+                <option value="">-- Select --</option>
+                <template x-for="col in columns" :key="'bn-' + col">
+                  <option :value="col" x-text="col"></option>
+                </template>
+              </select>
+            </div>
+            <div>
+              <label class="block text-slate-600 font-medium mb-1">Phone</label>
+              <select x-model="mapping.phone" class="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 bg-white">
+                <option value="">-- Select --</option>
+                <template x-for="col in columns" :key="'ph-' + col">
+                  <option :value="col" x-text="col"></option>
+                </template>
+              </select>
+            </div>
+            <div>
+              <label class="block text-slate-600 font-medium mb-1">Website</label>
+              <select x-model="mapping.website" class="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 bg-white">
+                <option value="">-- Select --</option>
+                <template x-for="col in columns" :key="'wb-' + col">
+                  <option :value="col" x-text="col"></option>
+                </template>
+              </select>
+            </div>
+            <div>
+              <label class="block text-slate-600 font-medium mb-1">Address</label>
+              <select x-model="mapping.address" class="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 bg-white">
+                <option value="">-- Select --</option>
+                <template x-for="col in columns" :key="'ad-' + col">
+                  <option :value="col" x-text="col"></option>
+                </template>
+              </select>
+            </div>
+          </div>
+
+          <div class="grid grid-cols-2 gap-3 text-xs pt-1">
+            <div>
+              <label class="block text-slate-600 font-medium mb-1">Number Filter</label>
+              <select x-model="config.phone_filter" class="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 bg-white">
+                <option value="mobile_only">Mobile Only (Recommended)</option>
+                <option value="all_valid">All Valid Numbers</option>
+                <option value="custom_prefix">Custom Prefix</option>
+              </select>
+            </div>
+            <div x-show="config.phone_filter === 'custom_prefix'">
+              <label class="block text-slate-600 font-medium mb-1">Prefix (e.g. 393)</label>
+              <input type="text" x-model="config.custom_prefix" placeholder="393" class="w-full rounded-lg border border-slate-300 px-2.5 py-1.5" />
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Right: AI Pitch Config + Anti-Ban Safety -->
+      <div class="lg:col-span-7 card p-5 space-y-4">
+        <h2 class="text-sm font-semibold text-slate-900 flex items-center gap-2">
+          <i data-lucide="sparkles" class="w-4 h-4 text-emerald-600"></i>
+          2. Italian Pitch Generator &amp; Safety Controls
+        </h2>
+
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
+          <div>
+            <label class="block text-slate-600 font-medium mb-1">Campaign Name</label>
+            <input type="text" x-model="config.name" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
+          </div>
+          <div>
+            <label class="block text-slate-600 font-medium mb-1">Service Offer Angle</label>
+            <select x-model="config.offer_selector" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white">
+              <option value="auto">Auto-Detect Best Angle (Smart AI + Rules)</option>
+              <option value="local_seo">Local SEO &amp; Google Maps Ranking</option>
+              <option value="website_design">Website Design / Menu &amp; Booking Upgrade</option>
+              <option value="paid_ads">Meta &amp; Google Ads Lead Generation</option>
+              <option value="full_growth">Full Digital Growth Package</option>
+            </select>
+          </div>
+          <div>
+            <label class="block text-slate-600 font-medium mb-1">Execution Mode</label>
+            <select x-model="config.execution_mode" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white">
+              <option value="auto_send">Auto Send (Human Pause 2-4s)</option>
+              <option value="draft">Draft Mode (Safe Review)</option>
+              <option value="verify_only">Verify WhatsApp Only</option>
+            </select>
+          </div>
+          <div class="flex items-end gap-4 pb-1">
+            <label class="inline-flex items-center gap-2 cursor-pointer">
+              <input type="checkbox" x-model="config.use_ollama" class="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500" />
+              <span class="text-slate-700 font-medium">Use Ollama AI (qwen3.5:9b)</span>
+            </label>
+          </div>
+        </div>
+
+        <!-- Anti-Ban Guardrails -->
+        <div class="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-2 border-t border-slate-100 text-xs">
+          <div>
+            <label class="block text-slate-500 font-medium mb-1">Min Delay (s)</label>
+            <input type="number" min="5" max="300" x-model.number="config.min_delay" class="w-full rounded-lg border border-slate-300 px-2.5 py-1.5" />
+          </div>
+          <div>
+            <label class="block text-slate-500 font-medium mb-1">Max Delay (s)</label>
+            <input type="number" min="5" max="600" x-model.number="config.max_delay" class="w-full rounded-lg border border-slate-300 px-2.5 py-1.5" />
+          </div>
+          <div>
+            <label class="block text-slate-500 font-medium mb-1">Cooldown After</label>
+            <input type="number" min="1" max="50" x-model.number="config.batch_size" class="w-full rounded-lg border border-slate-300 px-2.5 py-1.5" />
+          </div>
+          <div>
+            <label class="block text-slate-500 font-medium mb-1">Daily Cap</label>
+            <input type="number" min="1" max="200" x-model.number="config.daily_cap" class="w-full rounded-lg border border-slate-300 px-2.5 py-1.5" />
+          </div>
+        </div>
+
+        <!-- Daily Cap Progress Bar -->
+        <div>
+          <div class="flex justify-between text-[11px] text-slate-500 mb-1">
+            <span>Daily Safety Cap Progress</span>
+            <span x-text="Math.min(100, Math.round((sentToday / Math.max(1, config.daily_cap)) * 100)) + '%'"></span>
+          </div>
+          <div class="w-full h-2 bg-slate-100 rounded-full overflow-hidden">
+            <div class="h-full bg-gradient-to-r from-emerald-500 to-indigo-600 transition-all duration-500"
+                 :style="'width: ' + Math.min(100, (sentToday / Math.max(1, config.daily_cap)) * 100) + '%'"></div>
+          </div>
+        </div>
+
+        <!-- Primary Action Buttons -->
+        <div class="flex flex-wrap items-center gap-2.5 pt-2">
+          <button @click="generatePreview()" :disabled="columns.length === 0 || isLoadingPreview"
+                  class="inline-flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-medium bg-indigo-600 text-white hover:bg-indigo-700 disabled:opacity-50 transition">
+            <i data-lucide="eye" class="w-4 h-4"></i>
+            <span x-text="isLoadingPreview ? 'Generating...' : 'Preview 5 Italian Pitches'"></span>
+          </button>
+
+          <button @click="startCampaign()" :disabled="columns.length === 0 || isWorkerBusy"
+                  class="inline-flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-medium bg-emerald-600 text-white hover:bg-emerald-700 disabled:opacity-50 transition">
+            <i data-lucide="play" class="w-4 h-4"></i>
+            Start Campaign
+          </button>
+
+          <button @click="pauseWorker()" x-show="['running','cooldown'].includes(workerState)" x-cloak
+                  class="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-sm font-medium bg-amber-100 text-amber-800 hover:bg-amber-200 transition">
+            <i data-lucide="pause" class="w-4 h-4"></i> Pause
+          </button>
+
+          <button @click="resumeWorker()" x-show="workerState === 'paused'" x-cloak
+                  class="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-sm font-medium bg-emerald-100 text-emerald-800 hover:bg-emerald-200 transition">
+            <i data-lucide="play" class="w-4 h-4"></i> Resume
+          </button>
+
+          <button @click="stopWorker()" x-show="isWorkerBusy" x-cloak
+                  class="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-sm font-medium bg-rose-600 text-white hover:bg-rose-700 transition">
+            <i data-lucide="square" class="w-4 h-4"></i> Emergency Stop
+          </button>
+        </div>
+      </div>
+    </section>
+
+    <!-- Live Preview Drawer (First 5 Editable Italian Messages) -->
+    <section x-show="previews.length > 0" x-cloak class="card p-5 space-y-3">
+      <div class="flex items-center justify-between">
+        <h2 class="text-sm font-semibold text-slate-900 flex items-center gap-2">
+          <i data-lucide="message-square-text" class="w-4 h-4 text-indigo-600"></i>
+          Live Italian Pitch Preview (Editable before sending)
+        </h2>
+        <button @click="previews = []" class="text-xs text-slate-400 hover:text-slate-600">Hide</button>
+      </div>
+      <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+        <template x-for="p in previews" :key="'prev-' + p.row_index">
+          <div class="rounded-lg border border-slate-200 bg-slate-50/70 p-3 space-y-2">
+            <div class="flex items-center justify-between gap-2">
+              <span class="text-xs font-semibold text-slate-900 truncate" x-text="p.business_name"></span>
+              <span class="text-[10px] font-medium px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200"
+                    x-text="p.generation_source"></span>
+            </div>
+            <p class="text-[11px] text-slate-500" x-text="p.detected_angle + ' • +' + p.cleaned_phone"></p>
+            <textarea x-model="messageOverrides[p.row_index]"
+                      rows="4"
+                      class="w-full rounded-md border border-slate-300 bg-white p-2 text-xs text-slate-800 focus:ring-1 focus:ring-indigo-500 focus:border-indigo-500"></textarea>
+          </div>
+        </template>
+      </div>
+    </section>
+
+    <!-- Lead Data Table & Export -->
+    <section class="card overflow-hidden">
+      <div class="px-5 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
+        <div class="flex items-center gap-3">
+          <h2 class="text-sm font-semibold text-slate-900">Lead Queue &amp; Live Status</h2>
+          <input type="text" x-model="searchQuery" placeholder="Search business or phone..."
+                 class="rounded-lg border border-slate-300 px-3 py-1.5 text-xs w-52 focus:outline-none focus:ring-1 focus:ring-indigo-500" />
+        </div>
+        <div class="flex items-center gap-2">
+          <a x-show="activeCampaignId" :href="'/api/campaigns/' + activeCampaignId + '/export/csv'"
+             class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border border-slate-300 bg-white text-slate-700 hover:bg-slate-50">
+            <i data-lucide="download" class="w-3.5 h-3.5"></i> Export CSV
+          </a>
+          <a x-show="activeCampaignId" :href="'/api/campaigns/' + activeCampaignId + '/export/xlsx'"
+             class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border border-slate-300 bg-white text-slate-700 hover:bg-slate-50">
+            <i data-lucide="file-down" class="w-3.5 h-3.5"></i> Export XLSX
+          </a>
+        </div>
+      </div>
+
+      <div class="overflow-x-auto max-h-[420px]">
+        <table class="w-full text-left border-collapse text-xs">
+          <thead class="sticky top-0 bg-slate-50 text-slate-600 uppercase text-[10px] tracking-wider border-b border-slate-200">
+            <tr>
+              <th class="py-2.5 px-4 w-8">Use</th>
+              <th class="py-2.5 px-3">Business Name</th>
+              <th class="py-2.5 px-3">Cleaned Phone</th>
+              <th class="py-2.5 px-3">Type</th>
+              <th class="py-2.5 px-3">Detected Angle</th>
+              <th class="py-2.5 px-3">Italian Message Preview</th>
+              <th class="py-2.5 px-3">Status</th>
+              <th class="py-2.5 px-3 text-right">Fallback</th>
+            </tr>
+          </thead>
+          <tbody class="divide-y divide-slate-100">
+            <template x-if="filteredLeads.length === 0">
+              <tr>
+                <td colspan="8" class="py-10 text-center text-slate-400">
+                  Upload a CSV/XLSX file to inspect and personalize leads.
+                </td>
+              </tr>
+            </template>
+            <template x-for="lead in filteredLeads" :key="lead.id || lead.row_index">
+              <tr class="hover:bg-slate-50/80 transition">
+                <td class="py-2.5 px-4">
+                  <input type="checkbox"
+                         :checked="!excludedRows.includes(lead.row_index) && lead.included"
+                         @change="toggleRow(lead.row_index)"
+                         class="rounded border-slate-300 text-indigo-600" />
+                </td>
+                <td class="py-2.5 px-3 font-medium text-slate-900 max-w-[180px] truncate" x-text="lead.business_name"></td>
+                <td class="py-2.5 px-3 font-mono text-slate-700" x-text="lead.cleaned_phone ? '+' + lead.cleaned_phone : '-'"></td>
+                <td class="py-2.5 px-3">
+                  <span class="px-2 py-0.5 rounded-full text-[10px] font-semibold"
+                        :class="{
+                          'bg-indigo-50 text-indigo-700': lead.number_type === 'Mobile',
+                          'bg-slate-100 text-slate-600': lead.number_type === 'Landline',
+                          'bg-rose-50 text-rose-700': lead.number_type === 'Invalid'
+                        }"
+                        x-text="lead.number_type"></span>
+                </td>
+                <td class="py-2.5 px-3 text-slate-600 whitespace-nowrap" x-text="lead.detected_angle || '-'"></td>
+                <td class="py-2.5 px-3 text-slate-600 max-w-[280px] truncate"
+                    :title="lead.italian_message"
+                    x-text="lead.italian_message || '-'"></td>
+                <td class="py-2.5 px-3">
+                  <span class="px-2 py-0.5 rounded-full text-[10px] font-semibold"
+                        :class="{
+                          'bg-slate-100 text-slate-600': ['Queued','Excluded'].includes(lead.status),
+                          'bg-indigo-100 text-indigo-700 animate-pulse': lead.status === 'Sending...',
+                          'bg-emerald-100 text-emerald-700': ['Sent','Drafted','Verified'].includes(lead.status),
+                          'bg-amber-100 text-amber-700': ['No WhatsApp','Duplicate'].includes(lead.status),
+                          'bg-rose-100 text-rose-700': ['Failed','Invalid'].includes(lead.status)
+                        }"
+                        x-text="lead.status"></span>
+                </td>
+                <td class="py-2.5 px-3 text-right">
+                  <a x-show="lead.cleaned_phone"
+                     :href="'https://wa.me/' + lead.cleaned_phone + '?text=' + encodeURIComponent(lead.italian_message || '')"
+                     target="_blank"
+                     class="inline-flex items-center gap-1 px-2 py-1 rounded border border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100 text-[10px] font-medium">
+                    wa.me
+                  </a>
+                </td>
+              </tr>
+            </template>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- Live Terminal Console -->
+    <section class="card overflow-hidden">
+      <div class="px-4 py-2.5 bg-slate-900 text-slate-200 flex items-center justify-between text-xs">
+        <div class="flex items-center gap-2 font-mono">
+          <span class="w-2 h-2 rounded-full bg-emerald-400"></span>
+          <span>Live Execution Console</span>
+          <span x-show="cooldownRemaining > 0" class="text-amber-300" x-text="'(Cooldown: ' + cooldownRemaining + 's)'"></span>
+        </div>
+        <span class="text-slate-400 text-[11px]">Polling every 1.5s</span>
+      </div>
+      <div id="live-console" class="bg-slate-950 text-emerald-300 font-mono text-[11px] leading-relaxed p-4 h-48 overflow-y-auto console-scroll">
+        <template x-if="logs.length === 0">
+          <p class="text-slate-500">Ready. Upload a spreadsheet and click "Preview 5 Italian Pitches" or "Start Campaign".</p>
+        </template>
+        <template x-for="(line, i) in logs" :key="i">
+          <div x-text="line"></div>
+        </template>
+      </div>
+    </section>
+  </main>
+
+  <script>
+    function outreachApp() {
+      return {
+        ollamaOnline: false,
+        sentToday: 0,
+        workerState: 'idle',
+        activeCampaignId: null,
+        cooldownRemaining: 0,
+        uploadedFilename: '',
+        columns: [],
+        mapping: { business_name: '', phone: '', website: '', address: '', category: '' },
+        leads: [],
+        previews: [],
+        messageOverrides: {},
+        excludedRows: [],
+        logs: [],
+        searchQuery: '',
+        isDragging: false,
+        isLoadingPreview: false,
+        stats: { total: 0, mobile: 0, landline: 0, invalid: 0, duplicates: 0, included: 0 },
+        config: {
+          name: 'Italian Local Outreach Campaign',
+          phone_filter: 'mobile_only',
+          custom_prefix: '',
+          offer_selector: 'auto',
+          execution_mode: 'auto_send',
+          use_ollama: true,
+          ollama_model: 'qwen3.5:9b',
+          min_delay: 28,
+          max_delay: 52,
+          batch_size: 15,
+          daily_cap: 40,
+        },
+        pollTimer: null,
+
+        get isWorkerBusy() {
+          return ['starting', 'waiting_qr', 'running', 'paused', 'cooldown', 'stopping'].includes(this.workerState);
+        },
+
+        get filteredLeads() {
+          const q = this.searchQuery.trim().toLowerCase();
+          if (!q) return this.leads;
+          return this.leads.filter(l =>
+            (l.business_name || '').toLowerCase().includes(q) ||
+            (l.cleaned_phone || '').toLowerCase().includes(q) ||
+            (l.detected_angle || '').toLowerCase().includes(q)
+          );
+        },
+
+        get kpi() {
+          const total = this.leads.length || this.stats.total;
+          const mobile = this.leads.length ? this.leads.filter(l => l.number_type === 'Mobile').length : this.stats.mobile;
+          const sent = this.leads.filter(l => ['Sent', 'Drafted'].includes(l.status)).length;
+          const noWhatsapp = this.leads.filter(l => l.status === 'No WhatsApp').length;
+          const failed = this.leads.filter(l => l.status === 'Failed').length;
+          return { total, mobile, sent, noWhatsapp, failed };
+        },
+
+        get estimatedTime() {
+          const queued = this.leads.filter(l => l.included && l.status === 'Queued').length;
+          if (!queued) return '—';
+          const avgDelay = (Number(this.config.min_delay) + Number(this.config.max_delay)) / 2;
+          const mins = Math.ceil((queued * (avgDelay + 6)) / 60);
+          return mins >= 60 ? `${Math.floor(mins / 60)}h ${mins % 60}m` : `~${mins}m`;
+        },
+
+        async init() {
+          lucide.createIcons();
+          await this.checkHealth();
+          this.pollTimer = setInterval(() => this.pollStatus(), 1500);
+        },
+
+        async checkHealth() {
+          try {
+            const res = await fetch('/api/health');
+            if (!res.ok) return;
+            const data = await res.json();
+            this.ollamaOnline = data.ollama_online;
+            this.sentToday = data.sent_today;
+            this.workerState = data.worker_state;
+          } catch (e) {}
+        },
+
+        async handleDrop(e) {
+          this.isDragging = false;
+          const file = e.dataTransfer?.files?.[0];
+          if (file) await this.uploadFile(file);
+        },
+
+        async handleFileSelect(e) {
+          const file = e.target.files?.[0];
+          if (file) await this.uploadFile(file);
+        },
+
+        async uploadFile(file) {
+          const fd = new FormData();
+          fd.append('file', file);
+          const res = await fetch('/api/upload', { method: 'POST', body: fd });
+          const data = await res.json();
+          if (!res.ok) {
+            alert(data.detail || 'Upload failed');
+            return;
+          }
+          this.uploadedFilename = data.filename;
+          this.columns = data.columns;
+          this.mapping = data.mapping;
+          this.stats = data.stats;
+          this.leads = data.sample_rows;
+          this.previews = [];
+          this.excludedRows = [];
+          this.messageOverrides = {};
+          this.logs.push(`[UI] Loaded ${data.filename} (${data.stats.total} rows, ${data.stats.mobile} mobile).`);
+          this.$nextTick(() => lucide.createIcons());
+        },
+
+        async generatePreview() {
+          this.isLoadingPreview = true;
+          try {
+            const res = await fetch('/api/preview', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                mapping: this.mapping,
+                phone_filter: this.config.phone_filter,
+                custom_prefix: this.config.custom_prefix,
+                offer_selector: this.config.offer_selector,
+                use_ollama: this.config.use_ollama,
+                ollama_model: this.config.ollama_model,
+                preview_limit: 5,
+              }),
+            });
+            const data = await res.json();
+            if (!res.ok) {
+              alert(data.detail || 'Preview failed');
+              return;
+            }
+            this.stats = data.stats;
+            this.leads = data.leads;
+            this.previews = data.previews;
+            data.previews.forEach(p => {
+              this.messageOverrides[p.row_index] = p.italian_message;
+            });
+            this.logs.push(`[UI] Generated ${data.previews.length} Italian pitch previews.`);
+          } finally {
+            this.isLoadingPreview = false;
+            this.$nextTick(() => lucide.createIcons());
+          }
+        },
+
+        toggleRow(rowIndex) {
+          const i = this.excludedRows.indexOf(rowIndex);
+          if (i === -1) this.excludedRows.push(rowIndex);
+          else this.excludedRows.splice(i, 1);
+        },
+
+        async startCampaign() {
+          const res = await fetch('/api/campaigns/start', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              ...this.config,
+              mapping: this.mapping,
+              excluded_rows: this.excludedRows,
+              message_overrides: this.messageOverrides,
+            }),
+          });
+          const data = await res.json();
+          if (!res.ok) {
+            alert(data.detail || 'Failed to start campaign');
+            return;
+          }
+          this.activeCampaignId = data.campaign_id;
+          this.workerState = 'starting';
+          this.logs.push(`[UI] Started campaign #${data.campaign_id}.`);
+        },
+
+        async pollStatus() {
+          try {
+            const res = await fetch('/api/worker/status');
+            if (!res.ok) return;
+            const data = await res.json();
+            this.workerState = data.state;
+            this.cooldownRemaining = data.cooldown_remaining || 0;
+            this.sentToday = data.sent_today ?? this.sentToday;
+            if (data.active_campaign_id) this.activeCampaignId = data.active_campaign_id;
+            if (data.logs && data.logs.length > 0) {
+              this.logs = data.logs;
+              this.$nextTick(() => {
+                const el = document.getElementById('live-console');
+                if (el) el.scrollTop = el.scrollHeight;
+              });
+            }
+            if (data.leads) {
+              this.leads = data.leads;
+            }
+          } catch (e) {}
+        },
+
+        async pauseWorker() { await fetch('/api/worker/pause', { method: 'POST' }); },
+        async resumeWorker() { await fetch('/api/worker/resume', { method: 'POST' }); },
+        async stopWorker() { await fetch('/api/worker/stop', { method: 'POST' }); },
+      };
+    }
+  </script>
+</body>
+</html>

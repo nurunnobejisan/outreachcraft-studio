@@ -1,0 +1,331 @@
+"""FastAPI application entry point for OutreachCraft Studio."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+from fastapi import FastAPI, File, HTTPException, UploadFile
+from fastapi.responses import FileResponse, Response
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
+
+from app.database import Database
+from app.exporter import export_leads_csv, export_leads_xlsx
+from app.parser import (
+    auto_detect_columns,
+    load_dataframe,
+    parse_leads_from_dataframe,
+)
+from app.personalizer import (
+    DEFAULT_OLLAMA_MODEL,
+    check_ollama_health,
+    detect_service_angle,
+    generate_italian_pitch,
+)
+from app.worker import CampaignWorker
+
+BASE_DIR = Path(__file__).resolve().parent.parent
+STATIC_DIR = BASE_DIR / "static"
+
+app = FastAPI(title="OutreachCraft Studio", version="1.0.0")
+db = Database(BASE_DIR / "outreach.db")
+worker = CampaignWorker(db=db, session_dir=BASE_DIR / "wa_session")
+
+# In-memory cache of the most recently uploaded spreadsheet for column remapping.
+_uploaded_cache: Dict[str, Any] = {
+    "filename": "",
+    "df": None,
+    "columns": [],
+}
+
+if STATIC_DIR.exists():
+    app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+
+
+class PreviewRequest(BaseModel):
+    mapping: Dict[str, Optional[str]]
+    phone_filter: str = "mobile_only"
+    custom_prefix: str = ""
+    offer_selector: str = "auto"
+    use_ollama: bool = True
+    ollama_model: str = DEFAULT_OLLAMA_MODEL
+    preview_limit: int = 5
+
+
+class CampaignCreateRequest(BaseModel):
+    name: str = Field(default="Italian Local Outreach Campaign")
+    mapping: Dict[str, Optional[str]]
+    phone_filter: str = "mobile_only"
+    custom_prefix: str = ""
+    offer_selector: str = "auto"
+    execution_mode: str = "auto_send"
+    use_ollama: bool = True
+    ollama_model: str = DEFAULT_OLLAMA_MODEL
+    min_delay: int = 28
+    max_delay: int = 52
+    batch_size: int = 15
+    daily_cap: int = 40
+    excluded_rows: List[int] = Field(default_factory=list)
+    message_overrides: Dict[str, str] = Field(default_factory=dict)
+    headless: bool = False
+
+
+class LeadMessageUpdate(BaseModel):
+    italian_message: str
+    detected_angle: Optional[str] = None
+
+
+@app.get("/")
+async def index() -> FileResponse:
+    return FileResponse(str(STATIC_DIR / "index.html"))
+
+
+@app.get("/api/health")
+async def health() -> Dict[str, Any]:
+    ollama_ok = await check_ollama_health()
+    return {
+        "status": "ok",
+        "ollama_online": ollama_ok,
+        "ollama_model": DEFAULT_OLLAMA_MODEL,
+        "sent_today": db.get_sent_today_count(),
+        "worker_state": worker.state,
+    }
+
+
+@app.post("/api/upload")
+async def upload_file(file: UploadFile = File(...)) -> Dict[str, Any]:
+    filename = file.filename or "leads.csv"
+    content = await file.read()
+    try:
+        df = load_dataframe(content, filename)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    columns = list(df.columns)
+    detected = auto_detect_columns(columns)
+
+    _uploaded_cache["filename"] = filename
+    _uploaded_cache["df"] = df
+    _uploaded_cache["columns"] = columns
+
+    contacted = db.get_contacted_phones()
+    leads, stats = parse_leads_from_dataframe(df, detected, contacted_phones=contacted)
+
+    return {
+        "filename": filename,
+        "columns": columns,
+        "mapping": detected,
+        "stats": stats,
+        "sample_rows": leads[:10],
+    }
+
+
+@app.post("/api/preview")
+async def preview_campaign(req: PreviewRequest) -> Dict[str, Any]:
+    df = _uploaded_cache.get("df")
+    if df is None:
+        raise HTTPException(status_code=400, detail="Please upload a CSV or XLSX file first.")
+
+    contacted = db.get_contacted_phones()
+    leads, stats = parse_leads_from_dataframe(
+        df,
+        req.mapping,
+        contacted_phones=contacted,
+        phone_filter=req.phone_filter,
+        custom_prefix=req.custom_prefix,
+    )
+
+    previews: List[Dict[str, Any]] = []
+    preview_count = 0
+
+    for lead in leads:
+        angle_key, angle_label = detect_service_angle(lead["website"], req.offer_selector)
+        lead["detected_angle"] = angle_label
+        lead["angle_key"] = angle_key
+
+        if lead["included"] and preview_count < req.preview_limit:
+            pitch = await generate_italian_pitch(
+                business_name=lead["business_name"],
+                address=lead["address"],
+                category=lead["category"],
+                website=lead["website"],
+                offer_selector=req.offer_selector,
+                use_ollama=req.use_ollama,
+                ollama_model=req.ollama_model,
+            )
+            lead["italian_message"] = pitch["italian_message"]
+            lead["generation_source"] = pitch["generation_source"]
+            lead["detected_angle"] = pitch["detected_angle"]
+            previews.append(
+                {
+                    "row_index": lead["row_index"],
+                    "business_name": lead["business_name"],
+                    "cleaned_phone": lead["cleaned_phone"],
+                    "number_type": lead["number_type"],
+                    "detected_angle": lead["detected_angle"],
+                    "italian_message": lead["italian_message"],
+                    "generation_source": lead["generation_source"],
+                }
+            )
+            preview_count += 1
+        else:
+            # Fast template preview for remaining rows
+            pitch = await generate_italian_pitch(
+                business_name=lead["business_name"],
+                address=lead["address"],
+                category=lead["category"],
+                website=lead["website"],
+                offer_selector=req.offer_selector,
+                use_ollama=False,
+            )
+            lead["italian_message"] = pitch["italian_message"]
+            lead["generation_source"] = "template"
+
+    return {
+        "stats": stats,
+        "leads": leads[:200],
+        "previews": previews,
+    }
+
+
+@app.post("/api/campaigns/start")
+async def start_campaign(req: CampaignCreateRequest) -> Dict[str, Any]:
+    df = _uploaded_cache.get("df")
+    if df is None:
+        raise HTTPException(status_code=400, detail="Please upload a CSV or XLSX file first.")
+
+    contacted = db.get_contacted_phones()
+    leads, _ = parse_leads_from_dataframe(
+        df,
+        req.mapping,
+        contacted_phones=contacted,
+        phone_filter=req.phone_filter,
+        custom_prefix=req.custom_prefix,
+    )
+
+    excluded = set(req.excluded_rows)
+    for lead in leads:
+        if lead["row_index"] in excluded:
+            lead["included"] = False
+            if lead["status"] == "Queued":
+                lead["status"] = "Excluded"
+
+        override = req.message_overrides.get(str(lead["row_index"]))
+        if override:
+            _, angle_label = detect_service_angle(lead["website"], req.offer_selector)
+            lead["italian_message"] = override.strip()
+            lead["detected_angle"] = angle_label
+            lead["generation_source"] = "manual"
+        else:
+            pitch = await generate_italian_pitch(
+                business_name=lead["business_name"],
+                address=lead["address"],
+                category=lead["category"],
+                website=lead["website"],
+                offer_selector=req.offer_selector,
+                use_ollama=req.use_ollama if lead["included"] else False,
+                ollama_model=req.ollama_model,
+            )
+            lead["italian_message"] = pitch["italian_message"]
+            lead["detected_angle"] = pitch["detected_angle"]
+            lead["generation_source"] = pitch["generation_source"]
+
+    campaign_id = db.create_campaign(
+        name=req.name,
+        source_filename=_uploaded_cache.get("filename", ""),
+        execution_mode=req.execution_mode,
+        offer_selector=req.offer_selector,
+        use_ollama=req.use_ollama,
+        ollama_model=req.ollama_model,
+        min_delay=req.min_delay,
+        max_delay=req.max_delay,
+        batch_size=req.batch_size,
+        daily_cap=req.daily_cap,
+    )
+    db.insert_leads(campaign_id, leads)
+
+    started = await worker.start_campaign(
+        campaign_id=campaign_id,
+        execution_mode=req.execution_mode,
+        min_delay=req.min_delay,
+        max_delay=req.max_delay,
+        batch_size=req.batch_size,
+        daily_cap=req.daily_cap,
+        headless=req.headless,
+    )
+    if not started:
+        raise HTTPException(status_code=409, detail="Another campaign is currently running.")
+
+    return {"campaign_id": campaign_id, "status": "started"}
+
+
+@app.get("/api/campaigns")
+async def list_campaigns() -> Dict[str, Any]:
+    return {"campaigns": db.list_campaigns()}
+
+
+@app.get("/api/campaigns/{campaign_id}")
+async def get_campaign(campaign_id: int) -> Dict[str, Any]:
+    campaign = db.get_campaign(campaign_id)
+    if not campaign:
+        raise HTTPException(status_code=404, detail="Campaign not found")
+    leads = db.get_campaign_leads(campaign_id)
+    return {"campaign": campaign, "leads": leads}
+
+
+@app.patch("/api/leads/{lead_id}")
+async def update_lead_message(lead_id: int, body: LeadMessageUpdate) -> Dict[str, Any]:
+    db.update_lead_message(lead_id, body.italian_message, body.detected_angle)
+    return {"status": "updated", "lead_id": lead_id}
+
+
+@app.get("/api/worker/status")
+async def worker_status() -> Dict[str, Any]:
+    status = worker.get_status()
+    if worker.active_campaign_id:
+        status["leads"] = db.get_campaign_leads(worker.active_campaign_id)
+    return status
+
+
+@app.post("/api/worker/pause")
+async def worker_pause() -> Dict[str, str]:
+    worker.pause()
+    return {"state": worker.state}
+
+
+@app.post("/api/worker/resume")
+async def worker_resume() -> Dict[str, str]:
+    worker.resume()
+    return {"state": worker.state}
+
+
+@app.post("/api/worker/stop")
+async def worker_stop() -> Dict[str, str]:
+    worker.stop()
+    return {"state": worker.state}
+
+
+@app.get("/api/campaigns/{campaign_id}/export/{fmt}")
+async def export_campaign(campaign_id: int, fmt: str) -> Response:
+    campaign = db.get_campaign(campaign_id)
+    if not campaign:
+        raise HTTPException(status_code=404, detail="Campaign not found")
+    leads = db.get_campaign_leads(campaign_id)
+    safe_name = f"outreachcraft_campaign_{campaign_id}"
+
+    if fmt.lower() == "csv":
+        data = export_leads_csv(leads)
+        return Response(
+            content=data,
+            media_type="text/csv",
+            headers={"Content-Disposition": f'attachment; filename="{safe_name}.csv"'},
+        )
+    if fmt.lower() == "xlsx":
+        data = export_leads_xlsx(leads)
+        return Response(
+            content=data,
+            media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            headers={"Content-Disposition": f'attachment; filename="{safe_name}.xlsx"'},
+        )
+    raise HTTPException(status_code=400, detail="Unsupported format. Use 'csv' or 'xlsx'.")
