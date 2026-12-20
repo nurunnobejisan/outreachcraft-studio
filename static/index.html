@@ -678,10 +678,20 @@
           } finally { this.isLoadingPreview = false; }
         },
         async startCampaign() {
-          const res = await fetch('/api/campaigns/start', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ ...this.config, mapping: this.mapping, excluded_rows: this.excludedRows, message_overrides: this.messageOverrides }) });
-          const d = await res.json();
-          if (!res.ok) return alert(d.detail || 'Failed to start');
-          this.activeCampaignId = d.campaign_id; this.workerState = 'starting';
+          this.logs.push('[UI] Starting campaign and launching WhatsApp Web...');
+          try {
+            const res = await fetch('/api/campaigns/start', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ ...this.config, mapping: this.mapping, excluded_rows: this.excludedRows, message_overrides: this.messageOverrides }) });
+            const d = await res.json();
+            if (!res.ok) {
+              this.logs.push('[ERROR] ' + (d.detail || 'Failed to start campaign'));
+              return alert(d.detail || 'Failed to start');
+            }
+            this.activeCampaignId = d.campaign_id; this.workerState = 'starting';
+            this.logs.push(`[UI] Campaign #${d.campaign_id} started! Opening Chromium...`);
+          } catch (e) {
+            this.logs.push('[ERROR] Network error starting campaign.');
+            alert('Network error starting campaign. Check if uvicorn is running.');
+          }
         },
         async pollStatus() {
           try {

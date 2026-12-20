@@ -276,13 +276,15 @@ async def start_campaign(req: CampaignCreateRequest) -> Dict[str, Any]:
             lead["detected_angle"] = angle_label
             lead["generation_source"] = "manual"
         else:
+            # Generate pitches instantly with deterministic templates so WhatsApp Web
+            # opens immediately instead of blocking for minutes on sequential Ollama calls.
             pitch = await generate_italian_pitch(
                 business_name=lead["business_name"],
                 address=lead["address"],
                 category=lead["category"],
                 website=lead["website"],
                 offer_selector=req.offer_selector,
-                use_ollama=req.use_ollama if lead["included"] else False,
+                use_ollama=False,
                 ollama_model=req.ollama_model,
             )
             lead["italian_message"] = pitch["italian_message"]
