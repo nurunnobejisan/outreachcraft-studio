@@ -281,6 +281,9 @@
             <button @click="stopWorker()" x-show="isWorkerBusy" x-cloak
                     class="px-3 py-2 rounded-lg text-sm font-medium bg-rose-600 text-white">Emergency Stop</button>
           </div>
+          <p x-show="columns.length === 0" x-cloak class="text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
+            Upload a <strong>.csv</strong> or <strong>.xlsx</strong> file in <strong>1. Import Leads</strong> to enable <strong>Preview</strong> and <strong>Start Campaign</strong>.
+          </p>
         </div>
       </section>
 
