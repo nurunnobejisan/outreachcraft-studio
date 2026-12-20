@@ -23,7 +23,6 @@ from app.inbox import generate_copilot_drafts
 from app.logging_config import logger
 from app.middleware import SecurityAndTracingMiddleware
 from app.parser import auto_detect_columns, load_dataframe, parse_leads_from_dataframe
-from app.pdf_audit import generate_italian_audit_pdf
 from app.personalizer import (
     DEFAULT_OLLAMA_MODEL,
     check_ollama_health,
@@ -478,6 +477,8 @@ async def run_live_audit(req: AuditRequest) -> Dict[str, Any]:
 
 @app.get("/api/audit/{lead_id}/pdf")
 async def download_audit_pdf(lead_id: int) -> FileResponse:
+    from app.pdf_audit import generate_italian_audit_pdf
+
     lead = db.get_lead(lead_id)
     if not lead:
         raise HTTPException(status_code=404, detail="Lead not found")
