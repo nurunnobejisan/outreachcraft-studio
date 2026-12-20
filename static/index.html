@@ -148,6 +148,23 @@
                 <option value="full_growth">Full Growth Package</option>
               </select>
             </div>
+            <div><label class="block text-slate-600 font-medium mb-1">Target Country (Default Code)</label>
+              <select x-model="config.default_country_code" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white">
+                <option value="39">Italy (+39)</option>
+                <option value="880">Bangladesh (+880)</option>
+                <option value="44">United Kingdom (+44)</option>
+                <option value="1">USA / Canada (+1)</option>
+                <option value="49">Germany (+49)</option>
+                <option value="33">France (+33)</option>
+                <option value="34">Spain (+34)</option>
+                <option value="41">Switzerland (+41)</option>
+                <option value="971">UAE (+971)</option>
+                <option value="91">India (+91)</option>
+                <option value="966">Saudi Arabia (+966)</option>
+                <option value="61">Australia (+61)</option>
+                <option value="">Auto / Keep File Prefix</option>
+              </select>
+            </div>
             <div><label class="block text-slate-600 font-medium mb-1">Execution Mode</label>
               <select x-model="config.execution_mode" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white">
                 <option value="auto_send">Auto Send (Human Pause 2-4s)</option>
@@ -155,7 +172,7 @@
                 <option value="verify_only">Verify WhatsApp Only</option>
               </select>
             </div>
-            <div class="flex items-end pb-2">
+            <div class="flex items-end pb-2 sm:col-span-2">
               <label class="inline-flex items-center gap-2 cursor-pointer">
                 <input type="checkbox" x-model="config.use_ollama" class="rounded border-slate-300 text-indigo-600" />
                 <span class="text-slate-700 font-medium">Use Ollama AI (qwen3.5:9b)</span>
@@ -412,7 +429,7 @@
         testReply: { lead_id: 1, reply_text: '' }, lastAnalysis: null,
         searchQuery: '', isDragging: false, isLoadingPreview: false,
         stats: { total: 0, mobile: 0, landline: 0, invalid: 0, duplicates: 0, included: 0 },
-        config: { name: 'Italian Local Outreach v3', phone_filter: 'mobile_only', custom_prefix: '', offer_selector: 'auto', execution_mode: 'auto_send', use_ollama: true, ollama_model: 'qwen3.5:9b', min_delay: 28, max_delay: 52, batch_size: 15, daily_cap: 40 },
+        config: { name: 'Italian Local Outreach v3', phone_filter: 'mobile_only', custom_prefix: '', default_country_code: '39', offer_selector: 'auto', execution_mode: 'auto_send', use_ollama: true, ollama_model: 'qwen3.5:9b', min_delay: 28, max_delay: 52, batch_size: 15, daily_cap: 40 },
 
         get isWorkerBusy() { return ['starting','waiting_qr','running','paused','cooldown','stopping'].includes(this.workerState); },
         get filteredLeads() {
@@ -497,7 +514,7 @@
         async generatePreview() {
           this.isLoadingPreview = true;
           try {
-            const res = await fetch('/api/preview', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ mapping: this.mapping, phone_filter: this.config.phone_filter, custom_prefix: this.config.custom_prefix, offer_selector: this.config.offer_selector, use_ollama: this.config.use_ollama, ollama_model: this.config.ollama_model, preview_limit: 5 }) });
+            const res = await fetch('/api/preview', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ mapping: this.mapping, phone_filter: this.config.phone_filter, custom_prefix: this.config.custom_prefix, default_country_code: this.config.default_country_code, offer_selector: this.config.offer_selector, use_ollama: this.config.use_ollama, ollama_model: this.config.ollama_model, preview_limit: 5 }) });
             const d = await res.json();
             if (!res.ok) return alert(d.detail || 'Preview failed');
             this.stats = d.stats; this.leads = d.leads; this.previews = d.previews;

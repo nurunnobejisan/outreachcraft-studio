@@ -58,6 +58,7 @@ class PreviewRequest(BaseModel):
     mapping: Dict[str, Optional[str]]
     phone_filter: str = "mobile_only"
     custom_prefix: str = ""
+    default_country_code: str = "39"
     offer_selector: str = "auto"
     use_ollama: bool = True
     ollama_model: str = DEFAULT_OLLAMA_MODEL
@@ -69,6 +70,7 @@ class CampaignCreateRequest(BaseModel):
     mapping: Dict[str, Optional[str]]
     phone_filter: str = "mobile_only"
     custom_prefix: str = ""
+    default_country_code: str = "39"
     offer_selector: str = "auto"
     execution_mode: str = "auto_send"
     use_ollama: bool = True
@@ -180,6 +182,7 @@ async def preview_campaign(req: PreviewRequest) -> Dict[str, Any]:
         contacted_phones=contacted,
         phone_filter=req.phone_filter,
         custom_prefix=req.custom_prefix,
+        default_country_code=req.default_country_code,
     )
 
     previews: List[Dict[str, Any]] = []
@@ -243,6 +246,7 @@ async def start_campaign(req: CampaignCreateRequest) -> Dict[str, Any]:
         contacted_phones=contacted,
         phone_filter=req.phone_filter,
         custom_prefix=req.custom_prefix,
+        default_country_code=req.default_country_code,
     )
 
     excluded = set(req.excluded_rows)

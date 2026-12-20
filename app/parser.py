@@ -156,12 +156,20 @@ def sanitize_phone(raw: Any, default_country_code: str = "39") -> str:
         has_plus = True
 
     if not has_plus and default_country_code:
-        # Italian mobile numbers (3xx, 9-10 digits) without country code
-        if re.fullmatch(r"3\d{8,9}", digits):
-            digits = f"{default_country_code}{digits}"
-        # Italian landlines (0x..., 6-11 digits) without country code
-        elif re.fullmatch(r"0\d{5,10}", digits):
-            digits = f"{default_country_code}{digits}"
+        cc = re.sub(r"\D", "", str(default_country_code))
+        if cc == "39":
+            # Italian mobile numbers (3xx, 9-10 digits) without country code
+            if re.fullmatch(r"3\d{8,9}", digits):
+                digits = f"{cc}{digits}"
+            # Italian landlines (0x..., 6-11 digits) keep leading 0
+            elif re.fullmatch(r"0\d{5,10}", digits):
+                digits = f"{cc}{digits}"
+        elif cc and not digits.startswith(cc):
+            # Strip national trunk prefix '0' (e.g. UK 07..., BD 017..., DE 015...)
+            if digits.startswith("0") and len(digits) >= 8:
+                digits = f"{cc}{digits[1:]}"
+            elif 7 <= len(digits) <= 11:
+                digits = f"{cc}{digits}"
 
     # Basic E.164 sanity check (7 to 15 digits)
     if len(digits) < 7 or len(digits) > 15:
@@ -236,6 +244,7 @@ def parse_leads_from_dataframe(
     contacted_phones: Optional[Set[str]] = None,
     phone_filter: str = "mobile_only",
     custom_prefix: str = "",
+    default_country_code: str = "39",
 ) -> Tuple[List[Dict[str, Any]], Dict[str, int]]:
     """Convert DataFrame rows into normalized lead records with duplicate checks."""
     contacted = contacted_phones or set()
@@ -270,7 +279,7 @@ def parse_leads_from_dataframe(
         if website.lower() in {"nan", "none", "null", "n/a", "-"}:
             website = ""
 
-        cleaned_phone = sanitize_phone(raw_phone)
+        cleaned_phone = sanitize_phone(raw_phone, default_country_code=default_country_code)
         number_type = classify_phone(cleaned_phone)
 
         stats["total"] += 1
