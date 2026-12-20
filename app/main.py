@@ -370,6 +370,17 @@ async def worker_stop() -> Dict[str, str]:
     return {"state": worker.state}
 
 
+@app.post("/api/worker/reset")
+async def worker_reset() -> Dict[str, str]:
+    if not (worker._task and not worker._task.done()):
+        worker.state = "idle"
+        worker.current_lead_id = None
+        worker.current_lead_name = ""
+        worker.cooldown_remaining = 0
+        worker.logs.clear()
+    return {"state": worker.state}
+
+
 # ── Module 1: Follow-Up Sequences ────────────────────────────────────────────
 @app.get("/api/followups")
 async def list_followups() -> Dict[str, Any]:
