@@ -250,19 +250,38 @@ class CampaignWorker:
             return
 
         self.session_dir.mkdir(parents=True, exist_ok=True)
+        for lock_name in ("SingletonLock", "SingletonSocket", "SingletonCookie"):
+            lock_file = self.session_dir / lock_name
+            if lock_file.exists() or lock_file.is_symlink():
+                try:
+                    lock_file.unlink()
+                    self.log(f"Removed stale browser lock: {lock_name}")
+                except Exception:
+                    pass
+
         context = None
 
         try:
             async with async_playwright() as p:
-                context = await p.chromium.launch_persistent_context(
-                    user_data_dir=str(self.session_dir),
-                    headless=headless,
-                    viewport={"width": 1280, "height": 840},
-                    args=[
+                launch_kwargs = {
+                    "user_data_dir": str(self.session_dir),
+                    "headless": headless,
+                    "viewport": {"width": 1280, "height": 840},
+                    "args": [
                         "--disable-blink-features=AutomationControlled",
                         "--no-sandbox",
                     ],
-                )
+                }
+                try:
+                    context = await p.chromium.launch_persistent_context(**launch_kwargs)
+                except Exception as first_err:
+                    self.log(
+                        f"Default Chromium launch failed ({first_err}). Retrying with system Google Chrome...",
+                        "WARN",
+                    )
+                    context = await p.chromium.launch_persistent_context(
+                        channel="chrome", **launch_kwargs
+                    )
                 page = context.pages[0] if context.pages else await context.new_page()
 
                 logged_in = await self._wait_for_login(page)
