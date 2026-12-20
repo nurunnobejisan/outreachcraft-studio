@@ -577,10 +577,143 @@
 
   </main>
 
+  <!-- ═══ Interactive Onboarding / Goal Setup Wizard Modal ═══ -->
+  <div x-show="showWizard" x-cloak
+       class="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 backdrop-blur-sm p-4">
+    <div class="w-full max-w-2xl rounded-2xl bg-white border border-slate-200 shadow-2xl overflow-hidden card">
+      <!-- Wizard Header -->
+      <div class="px-6 py-4 bg-gradient-to-r from-slate-900 via-indigo-950 to-slate-900 text-white flex items-center justify-between">
+        <div>
+          <p class="text-[10px] uppercase tracking-widest text-emerald-300 font-semibold" x-text="'Step ' + wizardStep + ' of 3'"></p>
+          <h2 class="text-base sm:text-lg font-bold mt-0.5"
+              x-text="wizardStep === 1 ? 'What do you want to promote or work on?' : (wizardStep === 2 ? 'Where are your customers located?' : 'Choose your primary outreach channel')"></h2>
+        </div>
+        <button @click="showWizard = false" class="text-slate-300 hover:text-white text-xs px-2 py-1 rounded border border-white/20">Skip</button>
+      </div>
+
+      <!-- Wizard Body -->
+      <div class="p-6 space-y-4">
+        <!-- Step 1: Goal / Offer -->
+        <div x-show="wizardStep === 1" class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <template x-for="g in goalPresets" :key="g.id">
+            <button type="button" @click="selectGoal(g)"
+                    class="text-left p-4 rounded-xl border-2 transition hover:border-indigo-400"
+                    :class="profile.goalId === g.id ? 'border-indigo-600 bg-indigo-50/70' : 'border-slate-200 bg-white'">
+              <div class="flex items-center gap-2 font-semibold text-sm text-slate-900">
+                <i :data-lucide="g.icon" class="w-4 h-4 text-indigo-600"></i>
+                <span x-text="g.label"></span>
+              </div>
+              <p class="text-xs text-slate-500 mt-1" x-text="g.desc"></p>
+            </button>
+          </template>
+          <div class="sm:col-span-2 pt-1">
+            <label class="block text-xs font-medium text-slate-600 mb-1">Or describe your custom offer / business</label>
+            <input type="text" x-model="profile.customOffer" placeholder="e.g. Solar panels for homeowners, Dental clinic appointments..."
+                   class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
+          </div>
+        </div>
+
+        <!-- Step 2: Country, Language & Brand -->
+        <div x-show="wizardStep === 2" class="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
+          <div>
+            <label class="block text-slate-600 font-medium mb-1">Customer Country</label>
+            <select x-model="profile.countryCode" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white">
+              <option value="39">Italy (+39)</option>
+              <option value="880">Bangladesh (+880)</option>
+              <option value="44">United Kingdom (+44)</option>
+              <option value="1">USA / Canada (+1)</option>
+              <option value="49">Germany (+49)</option>
+              <option value="33">France (+33)</option>
+              <option value="34">Spain (+34)</option>
+              <option value="41">Switzerland (+41)</option>
+              <option value="971">UAE (+971)</option>
+              <option value="91">India (+91)</option>
+              <option value="966">Saudi Arabia (+966)</option>
+              <option value="61">Australia (+61)</option>
+              <option value="">Auto / Mixed Countries</option>
+            </select>
+          </div>
+          <div>
+            <label class="block text-slate-600 font-medium mb-1">Message / Story Language</label>
+            <select x-model="profile.language" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white">
+              <option value="it">Italian (Italiano)</option>
+              <option value="en">English</option>
+              <option value="bn">Bangla (বাংলা)</option>
+            </select>
+          </div>
+          <div>
+            <label class="block text-slate-600 font-medium mb-1">Your Brand / Agency Name</label>
+            <input type="text" x-model="profile.brandName" placeholder="e.g. Digital Growth Studio"
+                   class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
+          </div>
+          <div>
+            <label class="block text-slate-600 font-medium mb-1">Target Audience Details</label>
+            <input type="text" x-model="profile.audience" placeholder="e.g. Local restaurants, Clinics, Boutiques"
+                   class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
+          </div>
+        </div>
+
+        <!-- Step 3: Preferred Channel -->
+        <div x-show="wizardStep === 3" class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <template x-for="ch in channelPresets" :key="ch.id">
+            <button type="button" @click="profile.channel = ch.id"
+                    class="text-left p-4 rounded-xl border-2 transition hover:border-emerald-400"
+                    :class="profile.channel === ch.id ? 'border-emerald-600 bg-emerald-50/70' : 'border-slate-200 bg-white'">
+              <div class="flex items-center gap-2 font-semibold text-sm text-slate-900">
+                <i :data-lucide="ch.icon" class="w-4 h-4 text-emerald-600"></i>
+                <span x-text="ch.label"></span>
+              </div>
+              <p class="text-xs text-slate-500 mt-1" x-text="ch.desc"></p>
+            </button>
+          </template>
+        </div>
+      </div>
+
+      <!-- Wizard Footer -->
+      <div class="px-6 py-4 bg-slate-50 border-t border-slate-200 flex items-center justify-between">
+        <button type="button" @click="if (wizardStep > 1) wizardStep--"
+                :disabled="wizardStep === 1"
+                class="px-4 py-2 rounded-lg text-xs font-medium border border-slate-300 bg-white text-slate-700 disabled:opacity-40">
+          Back
+        </button>
+        <div class="flex gap-1.5">
+          <span class="w-2 h-2 rounded-full" :class="wizardStep >= 1 ? 'bg-indigo-600' : 'bg-slate-300'"></span>
+          <span class="w-2 h-2 rounded-full" :class="wizardStep >= 2 ? 'bg-indigo-600' : 'bg-slate-300'"></span>
+          <span class="w-2 h-2 rounded-full" :class="wizardStep >= 3 ? 'bg-indigo-600' : 'bg-slate-300'"></span>
+        </div>
+        <button type="button" x-show="wizardStep < 3" @click="wizardStep++; $nextTick(() => lucide.createIcons())"
+                class="px-5 py-2 rounded-lg text-xs font-semibold bg-indigo-600 text-white hover:bg-indigo-700">
+          Next
+        </button>
+        <button type="button" x-show="wizardStep === 3" @click="finishWizard()"
+                class="px-5 py-2 rounded-lg text-xs font-semibold bg-emerald-600 text-white hover:bg-emerald-700">
+          Launch Workspace
+        </button>
+      </div>
+    </div>
+  </div>
+
   <script>
     function outreachV2() {
       return {
         activeTab: 'campaigns',
+        showWizard: false,
+        wizardStep: 1,
+        profile: { goalId: 'marketing', goalLabel: '', customOffer: '', countryCode: '39', language: 'it', brandName: 'OutreachCraft Studio', audience: '', channel: 'auto_send' },
+        goalPresets: [
+          { id: 'marketing', label: 'Digital Marketing & SEO', icon: 'trending-up', offer: 'local_seo', desc: 'Google Maps ranking, Local SEO & reviews growth.' },
+          { id: 'website', label: 'Website & Booking Setup', icon: 'globe', offer: 'website_design', desc: 'Fast mobile websites, menus & online booking.' },
+          { id: 'ads', label: 'Meta & Google Ads', icon: 'megaphone', offer: 'paid_ads', desc: 'Paid lead generation & local promo campaigns.' },
+          { id: 'ecommerce', label: 'E-commerce / Product Promo', icon: 'shopping-bag', offer: 'full_growth', desc: 'Promote products, discounts & flash offers.' },
+          { id: 'saas', label: 'SaaS / Software Demo', icon: 'laptop', offer: 'full_growth', desc: 'Book B2B software demos & free trials.' },
+          { id: 'realestate', label: 'Real Estate / Services', icon: 'building-2', offer: 'auto', desc: 'Property listings, clinics, salons & local services.' },
+        ],
+        channelPresets: [
+          { id: 'auto_send', label: 'WhatsApp Auto Send', icon: 'send', desc: 'Sends personalized messages with anti-ban delays.' },
+          { id: 'draft', label: 'WhatsApp Draft Mode', icon: 'file-edit', desc: 'Opens chats & pre-fills messages for safe review.' },
+          { id: 'verify_only', label: 'Verify Numbers Only', icon: 'shield-check', desc: 'Checks active WhatsApp numbers without sending.' },
+          { id: 'story', label: 'WhatsApp Story Studio', icon: 'image-plus', desc: 'Generate 1080×1920 story cards & auto-upload.' },
+        ],
         tabs: [
           { id: 'campaigns', label: 'Campaigns & Leads', icon: 'layout-dashboard' },
           { id: 'story', label: 'Story Studio', icon: 'image-plus' },
@@ -625,9 +758,52 @@
         },
 
         async init() {
+          try {
+            const saved = localStorage.getItem('outreachcraft_profile');
+            if (saved) {
+              this.profile = { ...this.profile, ...JSON.parse(saved) };
+              this.applyProfile();
+            } else {
+              this.showWizard = true;
+            }
+          } catch { this.showWizard = true; }
           lucide.createIcons();
           await Promise.all([this.checkHealth(), this.loadSettings(), this.loadSheetsStatus()]);
           setInterval(() => this.pollStatus(), 1500);
+        },
+        openWizard() {
+          this.wizardStep = 1;
+          this.showWizard = true;
+          this.$nextTick(() => lucide.createIcons());
+        },
+        selectGoal(g) {
+          this.profile.goalId = g.id;
+          this.profile.goalLabel = g.label;
+          this.config.offer_selector = g.offer || 'auto';
+        },
+        applyProfile() {
+          const p = this.profile;
+          const goalName = (p.customOffer || p.goalLabel || 'Local Outreach').trim();
+          this.config.name = `${goalName} (${p.brandName || 'OutreachCraft'})`;
+          this.config.default_country_code = p.countryCode ?? '39';
+          this.story.brand_name = p.brandName || 'OutreachCraft Studio';
+          this.story.lang = p.language || 'en';
+          if (goalName) this.story.headline = goalName.slice(0, 48);
+          if (p.channel === 'story') {
+            this.activeTab = 'story';
+          } else if (['auto_send', 'draft', 'verify_only'].includes(p.channel)) {
+            this.config.execution_mode = p.channel;
+            this.activeTab = 'campaigns';
+          }
+        },
+        finishWizard() {
+          const matched = this.goalPresets.find(g => g.id === this.profile.goalId);
+          if (matched && !this.profile.goalLabel) this.profile.goalLabel = matched.label;
+          this.applyProfile();
+          try { localStorage.setItem('outreachcraft_profile', JSON.stringify(this.profile)); } catch {}
+          this.showWizard = false;
+          this.logs.push(`[SETUP] Configured for "${this.profile.customOffer || this.profile.goalLabel}" | Country: +${this.profile.countryCode || 'Auto'} | Lang: ${this.profile.language}`);
+          this.$nextTick(() => lucide.createIcons());
         },
         switchTab(id) {
           this.activeTab = id;
