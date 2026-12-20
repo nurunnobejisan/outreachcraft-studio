@@ -8,6 +8,10 @@ stories/
 logs/
 backups/
 
+# Next.js frontend build artifacts
+frontend/node_modules/
+frontend/.next/
+
 # Local SQLite databases
 *.db
 *.db-journal
