@@ -408,6 +408,81 @@
       </div>
     </div>
 
+    <!-- ═══ TAB 6: WhatsApp Story Studio ═══ -->
+    <div x-show="activeTab === 'story'" x-cloak class="grid grid-cols-1 lg:grid-cols-12 gap-6">
+      <div class="lg:col-span-7 card p-5 space-y-4">
+        <div>
+          <h2 class="text-base font-semibold">WhatsApp Story / Status Studio</h2>
+          <p class="text-xs text-slate-500">Generate a 1080×1920 vertical story card + AI caption and auto-upload to WhatsApp Web Status.</p>
+        </div>
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+          <div class="sm:col-span-2"><label class="block text-slate-600 font-medium mb-1">Headline</label>
+            <input type="text" x-model="story.headline" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
+          </div>
+          <div class="sm:col-span-2"><label class="block text-slate-600 font-medium mb-1">Subtitle / Details</label>
+            <textarea x-model="story.subtitle" rows="2" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"></textarea>
+          </div>
+          <div><label class="block text-slate-600 font-medium mb-1">CTA Button Text</label>
+            <input type="text" x-model="story.cta" class="w-full rounded-lg border border-slate-300 px-3 py-2" />
+          </div>
+          <div><label class="block text-slate-600 font-medium mb-1">Badge Text</label>
+            <input type="text" x-model="story.badge_text" class="w-full rounded-lg border border-slate-300 px-3 py-2" />
+          </div>
+          <div><label class="block text-slate-600 font-medium mb-1">Brand Name</label>
+            <input type="text" x-model="story.brand_name" class="w-full rounded-lg border border-slate-300 px-3 py-2" />
+          </div>
+          <div><label class="block text-slate-600 font-medium mb-1">Theme</label>
+            <select x-model="story.theme" class="w-full rounded-lg border border-slate-300 px-3 py-2 bg-white">
+              <option value="indigo_emerald">Indigo &amp; Emerald</option>
+              <option value="midnight_slate">Midnight Slate</option>
+              <option value="emerald_fresh">Emerald Fresh</option>
+            </select>
+          </div>
+          <div><label class="block text-slate-600 font-medium mb-1">Caption Language</label>
+            <select x-model="story.lang" class="w-full rounded-lg border border-slate-300 px-3 py-2 bg-white">
+              <option value="en">English</option>
+              <option value="it">Italian (Italiano)</option>
+              <option value="bn">Bangla (বাংলা)</option>
+            </select>
+          </div>
+          <div class="flex items-end pb-2">
+            <label class="inline-flex items-center gap-2 cursor-pointer">
+              <input type="checkbox" x-model="story.use_ollama" class="rounded border-slate-300 text-indigo-600" />
+              <span class="text-slate-700 font-medium">Use Ollama AI Caption</span>
+            </label>
+          </div>
+        </div>
+        <div class="flex flex-wrap gap-2 pt-2">
+          <button @click="generateStory()" :disabled="storyBusy"
+                  class="px-4 py-2 rounded-lg bg-indigo-600 text-white text-xs font-medium hover:bg-indigo-700 disabled:opacity-50"
+                  x-text="storyBusy ? 'Generating...' : 'Generate Story + Caption'"></button>
+          <button @click="uploadStory()" :disabled="!storyResult.filename || storyUploading"
+                  class="px-4 py-2 rounded-lg bg-emerald-600 text-white text-xs font-medium hover:bg-emerald-700 disabled:opacity-50"
+                  x-text="storyUploading ? 'Uploading to WhatsApp...' : 'Auto-Upload to WhatsApp Status'"></button>
+        </div>
+        <div x-show="storyResult.image_url" x-cloak class="space-y-2 pt-2 border-t border-slate-100">
+          <label class="block text-xs text-slate-600 font-medium">Editable Story Caption (<span x-text="storyResult.caption_source"></span>)</label>
+          <textarea x-model="storyResult.caption" rows="2" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"></textarea>
+        </div>
+        <p x-show="storyStatusMsg" x-cloak class="text-xs px-3 py-2 rounded-lg border"
+           :class="storyStatusOk ? 'bg-emerald-50 text-emerald-700 border-emerald-200' : 'bg-rose-50 text-rose-700 border-rose-200'"
+           x-text="storyStatusMsg"></p>
+      </div>
+
+      <div class="lg:col-span-5 card p-5 flex flex-col items-center justify-center">
+        <p class="text-xs font-semibold text-slate-500 mb-3">9:16 Live Preview (1080×1920)</p>
+        <template x-if="storyResult.image_url">
+          <img :src="storyResult.image_url + '?t=' + Date.now()" alt="Story Preview"
+               class="w-60 rounded-2xl border border-slate-200 shadow-md" />
+        </template>
+        <template x-if="!storyResult.image_url">
+          <div class="w-60 aspect-[9/16] rounded-2xl border-2 border-dashed border-slate-300 bg-slate-50 flex items-center justify-center text-center p-4 text-xs text-slate-400">
+            Click "Generate Story + Caption" to preview your WhatsApp Status image.
+          </div>
+        </template>
+      </div>
+    </div>
+
   </main>
 
   <script>
@@ -416,6 +491,7 @@
         activeTab: 'campaigns',
         tabs: [
           { id: 'campaigns', label: 'Campaigns & Leads', icon: 'layout-dashboard' },
+          { id: 'story', label: 'Story Studio', icon: 'image-plus' },
           { id: 'followups', label: 'Follow-Up Sequences', icon: 'calendar-clock' },
           { id: 'sheets', label: 'Google Sheets Sync', icon: 'sheet' },
           { id: 'inbox', label: 'Inbox & Sentiment', icon: 'inbox' },
@@ -430,6 +506,9 @@
         searchQuery: '', isDragging: false, isLoadingPreview: false,
         stats: { total: 0, mobile: 0, landline: 0, invalid: 0, duplicates: 0, included: 0 },
         config: { name: 'Italian Local Outreach v3', phone_filter: 'mobile_only', custom_prefix: '', default_country_code: '39', offer_selector: 'auto', execution_mode: 'auto_send', use_ollama: true, ollama_model: 'qwen3.5:9b', min_delay: 28, max_delay: 52, batch_size: 15, daily_cap: 40 },
+        story: { headline: 'Boost Your Google Maps Ranking', subtitle: 'More local calls, bookings & reviews in 30 days.', cta: "DM 'INFO' Now", brand_name: 'OutreachCraft Studio', badge_text: 'LIMITED OFFER', theme: 'indigo_emerald', lang: 'en', use_ollama: true },
+        storyResult: { filename: '', image_url: '', caption: '', caption_source: '' },
+        storyBusy: false, storyUploading: false, storyStatusMsg: '', storyStatusOk: true,
 
         get isWorkerBusy() { return ['starting','waiting_qr','running','paused','cooldown','stopping'].includes(this.workerState); },
         get filteredLeads() {
@@ -539,6 +618,28 @@
         async pauseWorker() { await fetch('/api/worker/pause', { method: 'POST' }); },
         async resumeWorker() { await fetch('/api/worker/resume', { method: 'POST' }); },
         async stopWorker() { await fetch('/api/worker/stop', { method: 'POST' }); },
+        async generateStory() {
+          this.storyBusy = true; this.storyStatusMsg = '';
+          try {
+            const res = await fetch('/api/story/generate', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(this.story) });
+            const d = await res.json();
+            if (!res.ok) { this.storyStatusOk = false; this.storyStatusMsg = d.detail || 'Story generation failed'; return; }
+            this.storyResult = d;
+            this.storyStatusOk = true;
+            this.storyStatusMsg = 'Story image & caption ready! Review it and click Auto-Upload to WhatsApp Status.';
+          } catch (e) { this.storyStatusOk = false; this.storyStatusMsg = 'Network error generating story.'; }
+          finally { this.storyBusy = false; }
+        },
+        async uploadStory() {
+          this.storyUploading = true; this.storyStatusMsg = '';
+          try {
+            const res = await fetch('/api/story/upload', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ filename: this.storyResult.filename, caption: this.storyResult.caption, headless: false }) });
+            const d = await res.json();
+            if (d.status === 'uploaded') { this.storyStatusOk = true; this.storyStatusMsg = 'Uploaded to WhatsApp Status successfully!'; }
+            else { this.storyStatusOk = false; this.storyStatusMsg = d.detail || 'Upload failed.'; }
+          } catch (e) { this.storyStatusOk = false; this.storyStatusMsg = 'Network error uploading story.'; }
+          finally { this.storyUploading = false; }
+        },
       };
     }
   </script>

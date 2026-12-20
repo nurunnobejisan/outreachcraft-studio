@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from fastapi import FastAPI, File, HTTPException, UploadFile
@@ -512,3 +513,79 @@ async def test_webhook() -> Dict[str, Any]:
         event_name="webhook.test",
         payload={"message": "OutreachCraft Studio v3 webhook check"},
     )
+
+
+# ── WhatsApp Story Studio ────────────────────────────────────────────────────
+class StoryGenerateRequest(BaseModel):
+    headline: str = "Boost Your Google Maps Ranking"
+    subtitle: str = "Get more local calls, bookings & reviews in 30 days."
+    cta: str = "DM 'INFO' Now"
+    brand_name: str = "OutreachCraft Studio"
+    badge_text: str = "LIMITED OFFER"
+    theme: str = "indigo_emerald"
+    lang: str = "en"
+    use_ollama: bool = True
+
+
+class StoryUploadRequest(BaseModel):
+    filename: str
+    caption: str = ""
+    headless: bool = False
+
+
+@app.post("/api/story/generate")
+async def api_story_generate(req: StoryGenerateRequest) -> Dict[str, Any]:
+    from app.story import generate_story_caption, generate_story_image
+
+    cfg = db.get_settings()
+    img_path = generate_story_image(
+        headline=req.headline,
+        subtitle=req.subtitle,
+        cta=req.cta,
+        brand_name=req.brand_name,
+        badge_text=req.badge_text,
+        theme=req.theme,
+    )
+    cap = await generate_story_caption(
+        headline=req.headline,
+        subtitle=req.subtitle,
+        cta=req.cta,
+        lang=req.lang,
+        use_ollama=req.use_ollama,
+        ollama_url=cfg.ollama_url,
+        model=cfg.ollama_model,
+    )
+    return {
+        "filename": img_path.name,
+        "image_url": f"/api/story/image/{img_path.name}",
+        "caption": cap["caption"],
+        "caption_source": cap["source"],
+    }
+
+
+@app.get("/api/story/image/{filename}")
+async def api_story_image(filename: str) -> FileResponse:
+    from app.story import STORIES_DIR
+
+    safe_name = Path(filename).name
+    target = STORIES_DIR / safe_name
+    if not target.exists():
+        raise HTTPException(status_code=404, detail="Story image not found")
+    return FileResponse(str(target), media_type="image/png", filename=safe_name)
+
+
+@app.post("/api/story/upload")
+async def api_story_upload(req: StoryUploadRequest) -> Dict[str, Any]:
+    from app.story import STORIES_DIR, upload_whatsapp_status
+
+    safe_name = Path(req.filename).name
+    target = STORIES_DIR / safe_name
+    result = await upload_whatsapp_status(
+        image_path=target,
+        caption=req.caption,
+        session_dir=SESSION_DIR,
+        headless=req.headless,
+    )
+    if result.get("status") == "uploaded":
+        db.log_event("story_uploaded", f"Uploaded WhatsApp Status: {safe_name}")
+    return result
