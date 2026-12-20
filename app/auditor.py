@@ -9,6 +9,8 @@ from typing import Any, Dict, List
 import httpx
 from bs4 import BeautifulSoup
 
+from app.validation import is_safe_external_url
+
 BOOKING_KEYWORDS = (
     "thefork",
     "quandoo",
@@ -157,6 +159,26 @@ async def audit_website(website_url: str, timeout: float = 5.0) -> Dict[str, Any
             "score": 35,
             "issues": ["using social media profile instead of a dedicated website"],
             "primary_issue": "social-only presence without a dedicated booking website",
+        }
+
+    if not is_safe_external_url(url):
+        return {
+            "final_url": url,
+            "status": "blocked_url",
+            "has_https": False,
+            "has_viewport": False,
+            "title": "",
+            "meta_description": "",
+            "has_booking": False,
+            "has_menu": False,
+            "has_instagram": False,
+            "has_tripadvisor": False,
+            "has_local_schema": False,
+            "load_ms": 0,
+            "slow_warning": False,
+            "score": 0,
+            "issues": ["invalid or restricted URL"],
+            "primary_issue": "invalid or restricted URL",
         }
 
     start = time.monotonic()

@@ -662,3 +662,37 @@ class Database:
                 """,
                 (sheet_id, tab_name, now, inbound_count, outbound_count, last_error),
             )
+
+    # ── Diagnostics & Hot Backup ─────────────────────────────────────────────
+    def ping(self) -> bool:
+        try:
+            with self._connect() as conn:
+                conn.execute("SELECT 1").fetchone()
+            return True
+        except Exception:
+            return False
+
+    def get_db_stats(self) -> Dict[str, int]:
+        with self._connect() as conn:
+            campaigns = conn.execute("SELECT COUNT(*) FROM campaigns").fetchone()[0]
+            leads = conn.execute("SELECT COUNT(*) FROM leads").fetchone()[0]
+            queued = conn.execute("SELECT COUNT(*) FROM leads WHERE status = 'Queued'").fetchone()[0]
+            sent = conn.execute("SELECT COUNT(*) FROM leads WHERE status IN ('Sent', 'Drafted')").fetchone()[0]
+            sequences = conn.execute("SELECT COUNT(*) FROM sequences WHERE status = 'Scheduled'").fetchone()[0]
+            return {
+                "campaigns": int(campaigns),
+                "leads": int(leads),
+                "queued_leads": int(queued),
+                "sent_or_drafted": int(sent),
+                "scheduled_followups": int(sequences),
+            }
+
+    def backup_database(self, backup_dir: Path | str = Path("backups")) -> Path:
+        """Create a safe online SQLite backup using sqlite3.Connection.backup()."""
+        out_dir = Path(backup_dir)
+        out_dir.mkdir(parents=True, exist_ok=True)
+        ts = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
+        dest_path = out_dir / f"outreach_backup_{ts}.db"
+        with self._connect() as src, sqlite3.connect(str(dest_path)) as dst:
+            src.backup(dst)
+        return dest_path

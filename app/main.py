@@ -594,3 +594,32 @@ async def api_story_upload(req: StoryUploadRequest) -> Dict[str, Any]:
     if result.get("status") == "uploaded":
         db.log_event("story_uploaded", f"Uploaded WhatsApp Status: {safe_name}")
     return result
+
+
+# ── System Diagnostics & Hot SQLite Backup ───────────────────────────────────
+@app.get("/api/system/status")
+async def api_system_status() -> Dict[str, Any]:
+    import sys
+
+    cfg = db.get_settings()
+    ollama_ok = await check_ollama_health(cfg.ollama_url)
+    return {
+        "status": "ok",
+        "version": "3.0.0",
+        "python": sys.version.split()[0],
+        "db_connected": db.ping(),
+        "db_stats": db.get_db_stats(),
+        "ollama_online": ollama_ok,
+        "worker_state": worker.state,
+    }
+
+
+@app.post("/api/system/backup")
+async def api_system_backup() -> Dict[str, Any]:
+    backup_path = db.backup_database()
+    logger.info("Created SQLite backup at %s", backup_path)
+    return {
+        "status": "ok",
+        "backup_file": backup_path.name,
+        "size_bytes": backup_path.stat().st_size,
+    }
