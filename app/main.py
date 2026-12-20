@@ -105,6 +105,7 @@ async def index() -> FileResponse:
     return FileResponse(str(STATIC_DIR / "index.html"))
 
 
+@app.get("/health")
 @app.get("/api/health")
 async def health() -> Dict[str, Any]:
     cfg = db.get_settings()
