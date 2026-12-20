@@ -158,6 +158,12 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             </span>
           </div>
           <div className="flex items-center gap-2">
+            <a
+              href="http://127.0.0.1:8000"
+              className="hidden sm:inline-flex items-center gap-1.5 rounded-md border bg-background px-2.5 py-1 text-xs font-medium text-foreground hover:bg-secondary transition-colors"
+            >
+              Open Full Dashboard
+            </a>
             <Badge variant={health.ollama_online ? "success" : "warning"}>
               {health.ollama_online ? "Ollama Online" : "Fallback Mode"}
             </Badge>
