@@ -51,6 +51,31 @@ def is_within_business_hours(
     return start_t <= local_now.time() <= end_t
 
 
+def seconds_until_business_hours(
+    now_dt: Optional[datetime] = None,
+    tz_name: str = "Europe/Rome",
+    start_str: str = "09:30",
+    end_str: str = "19:30",
+) -> int:
+    """Seconds from `now_dt` until the next business window opens (min 1)."""
+    tz = ZoneInfo(tz_name)
+    local_now = now_dt.astimezone(tz) if now_dt else datetime.now(tz)
+    start_t = parse_hhmm(start_str, time(9, 30))
+    end_t = parse_hhmm(end_str, time(19, 30))
+
+    if start_t <= local_now.time() <= end_t:
+        return 1
+
+    target = local_now.replace(hour=start_t.hour, minute=start_t.minute, second=0, microsecond=0)
+    if local_now.time() >= start_t:
+        # Window already started (or ended) today -> next opening is tomorrow.
+        target = (local_now + timedelta(days=1)).replace(
+            hour=start_t.hour, minute=start_t.minute, second=0, microsecond=0
+        )
+    delta = target - local_now
+    return max(1, int(delta.total_seconds()))
+
+
 def next_valid_send_time(
     base_dt: datetime,
     days_offset: int,

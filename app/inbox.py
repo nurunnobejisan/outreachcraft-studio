@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Dict, List
+from typing import Dict, List, Optional
 
 OBJECTION_DRAFTS_IT: Dict[str, List[str]] = {
     "Question": [
@@ -52,3 +52,35 @@ def generate_copilot_drafts(sentiment: str, business_name: str = "", booking_lin
             text = f"{business_name} — {text}"
         drafts.append(text)
     return drafts
+
+
+def record_incoming_reply(
+    db,
+    lead_id: Optional[int],
+    phone: str,
+    reply_text: str,
+    source: str = "waapi",
+) -> Dict[str, object]:
+    """Feed an inbound WhatsApp reply into the inbox before sentiment processing.
+
+    Stores the raw reply on the lead (so it shows up in ``GET /api/inbox``) and
+    writes an ``inbound_reply`` event for the activity feed. Sentiment
+    classification and follow-up cancellation are handled by
+    ``app.sentiment.process_incoming_reply``.
+    """
+    snippet = (reply_text or "").strip()
+    if lead_id:
+        lead = db.get_lead(lead_id)
+        if lead and not (lead.get("reply_snippet") or "").strip():
+            db.update_lead_reply(lead_id, lead.get("reply_sentiment") or "", snippet)
+        db.log_event(
+            "inbound_reply",
+            f"[{source}] +{phone}: {snippet[:200]}",
+            lead_id=lead_id,
+        )
+    else:
+        db.log_event(
+            "inbound_reply_unknown",
+            f"[{source}] +{phone}: {snippet[:200]}",
+        )
+    return {"lead_id": lead_id, "phone": phone, "snippet": snippet[:500], "source": source}

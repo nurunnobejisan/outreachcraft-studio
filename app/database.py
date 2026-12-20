@@ -142,11 +142,32 @@ class Database:
                     last_error TEXT NOT NULL DEFAULT ''
                 );
 
+                CREATE TABLE IF NOT EXISTS suppression_list (
+                    phone TEXT PRIMARY KEY,
+                    reason TEXT NOT NULL DEFAULT '',
+                    source TEXT NOT NULL DEFAULT '',
+                    lead_id INTEGER,
+                    created_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS send_audit (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    lead_id INTEGER,
+                    phone TEXT NOT NULL DEFAULT '',
+                    provider TEXT NOT NULL DEFAULT '',
+                    status TEXT NOT NULL DEFAULT '',
+                    message_id TEXT NOT NULL DEFAULT '',
+                    detail TEXT NOT NULL DEFAULT '',
+                    created_at TEXT NOT NULL
+                );
+
                 CREATE INDEX IF NOT EXISTS idx_leads_campaign ON leads(campaign_id);
                 CREATE INDEX IF NOT EXISTS idx_leads_phone ON leads(cleaned_phone);
                 CREATE INDEX IF NOT EXISTS idx_leads_status ON leads(status);
                 CREATE INDEX IF NOT EXISTS idx_sequences_lead ON sequences(lead_id);
                 CREATE INDEX IF NOT EXISTS idx_sequences_status ON sequences(status);
+                CREATE INDEX IF NOT EXISTS idx_audit_phone ON send_audit(phone);
+                CREATE INDEX IF NOT EXISTS idx_audit_created ON send_audit(created_at);
                 """
             )
             # Safe migrations for pre-v2 outreach.db files
@@ -621,6 +642,118 @@ class Database:
                 (f"{prefix}%",),
             ).fetchone()
             return int(row["cnt"]) if row else 0
+
+    # ── Global Suppression List (unsubscribed / blocked numbers) ────────────
+    @staticmethod
+    def _normalize_phone(phone: str) -> str:
+        digits = "".join(ch for ch in str(phone or "") if ch.isdigit())
+        if digits.startswith("00"):
+            digits = digits[2:]
+        return digits
+
+    def add_suppression(
+        self,
+        phone: str,
+        reason: str = "",
+        source: str = "",
+        lead_id: Optional[int] = None,
+    ) -> bool:
+        """Add a number to the global suppression list. Returns True if newly added."""
+        normalized = self._normalize_phone(phone)
+        if not normalized:
+            return False
+        with self._connect() as conn:
+            existing = conn.execute(
+                "SELECT 1 FROM suppression_list WHERE phone = ?", (normalized,)
+            ).fetchone()
+            conn.execute(
+                """
+                INSERT INTO suppression_list (phone, reason, source, lead_id, created_at)
+                VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(phone) DO UPDATE SET
+                    reason = CASE WHEN excluded.reason != '' THEN excluded.reason ELSE suppression_list.reason END,
+                    source = CASE WHEN excluded.source != '' THEN excluded.source ELSE suppression_list.source END,
+                    lead_id = COALESCE(excluded.lead_id, suppression_list.lead_id)
+                """,
+                (normalized, reason, source, lead_id, _utc_now_iso()),
+            )
+            return existing is None
+
+    def is_suppressed(self, phone: str) -> bool:
+        normalized = self._normalize_phone(phone)
+        if not normalized:
+            return False
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT 1 FROM suppression_list WHERE phone = ?", (normalized,)
+            ).fetchone()
+            return row is not None
+
+    def list_suppressions(self, limit: int = 200) -> List[Dict[str, Any]]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM suppression_list ORDER BY created_at DESC LIMIT ?", (limit,)
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def remove_suppression(self, phone: str) -> bool:
+        normalized = self._normalize_phone(phone)
+        if not normalized:
+            return False
+        with self._connect() as conn:
+            cur = conn.execute(
+                "DELETE FROM suppression_list WHERE phone = ?", (normalized,)
+            )
+            return cur.rowcount > 0
+
+    # ── Send Audit (every send: lead, time, provider, status) ───────────────
+    def log_send_audit(
+        self,
+        lead_id: Optional[int],
+        phone: str,
+        provider: str,
+        status: str,
+        message_id: str = "",
+        detail: str = "",
+    ) -> int:
+        with self._connect() as conn:
+            cur = conn.execute(
+                """
+                INSERT INTO send_audit (lead_id, phone, provider, status, message_id, detail, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    lead_id,
+                    self._normalize_phone(phone),
+                    provider,
+                    status,
+                    message_id,
+                    detail[:300],
+                    _utc_now_iso(),
+                ),
+            )
+            return int(cur.lastrowid)
+
+    def update_audit_status_by_message_id(self, message_id: str, status: str, detail: str = "") -> int:
+        if not message_id:
+            return 0
+        with self._connect() as conn:
+            cur = conn.execute(
+                """
+                UPDATE send_audit
+                SET status = ?, detail = CASE WHEN ? != '' THEN ? ELSE detail END
+                WHERE message_id = ?
+                """,
+                (status, detail, detail, message_id),
+            )
+            return cur.rowcount
+
+    def list_send_audit(self, limit: int = 100) -> List[Dict[str, Any]]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM send_audit ORDER BY id DESC LIMIT ?", (limit,)
+            ).fetchall()
+            return [dict(r) for r in rows]
 
     # ── Sheet Sync State ─────────────────────────────────────────────────────
     def get_sheet_sync_state(self) -> Dict[str, Any]:

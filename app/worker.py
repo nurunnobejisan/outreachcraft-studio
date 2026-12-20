@@ -13,6 +13,8 @@ from typing import Any, Deque, Dict, List, Optional
 from playwright.async_api import Page, async_playwright
 
 from app.database import Database
+from app.providers import active_provider_name, get_provider
+from app.scheduler import is_within_business_hours, seconds_until_business_hours
 
 SESSION_DIR = Path("wa_session")
 
@@ -117,12 +119,16 @@ class CampaignWorker:
         self.cooldown_remaining = 0
         self.state = "starting"
         self.logs.clear()
+
+        provider_name = active_provider_name()
         self.log(
-            f"Launching campaign #{campaign_id} (mode={execution_mode}, delay={min_delay}-{max_delay}s, cap={daily_cap}/day)."
+            f"Launching campaign #{campaign_id} (mode={execution_mode}, delay={min_delay}-{max_delay}s, "
+            f"cap={daily_cap}/day, provider={provider_name})."
         )
 
+        runner = self._run_api if provider_name == "waapi" else self._run
         self._task = asyncio.create_task(
-            self._run(
+            runner(
                 campaign_id=campaign_id,
                 execution_mode=execution_mode,
                 min_delay=max(5, int(min_delay)),
@@ -150,6 +156,45 @@ class CampaignWorker:
         if track_cooldown:
             self.cooldown_remaining = 0
         return True
+
+    async def _ensure_business_hours(self) -> bool:
+        """Block (pause/stop aware) until inside the configured business window.
+
+        Returns False when the campaign was stopped while waiting.
+        """
+        cfg = self.db.get_settings()
+        logged = False
+        while True:
+            if self._stop_requested:
+                return False
+            if is_within_business_hours(
+                tz_name=cfg.timezone,
+                start_str=cfg.business_hour_start,
+                end_str=cfg.business_hour_end,
+            ):
+                if self.state == "cooldown":
+                    self.state = "running"
+                return True
+
+            if not logged:
+                wait = seconds_until_business_hours(
+                    tz_name=cfg.timezone,
+                    start_str=cfg.business_hour_start,
+                    end_str=cfg.business_hour_end,
+                )
+                self.log(
+                    f"Outside business hours ({cfg.business_hour_start}-{cfg.business_hour_end} "
+                    f"{cfg.timezone}). Waiting ~{wait // 60}m {wait % 60}s before sending.",
+                    "WARN",
+                )
+                logged = True
+                self.state = "cooldown"
+
+            ok = await self._sleep_interruptible(30, track_cooldown=True)
+            if not ok:
+                return False
+            if self.state == "cooldown":
+                self.state = "running"
 
     async def _wait_for_login(self, page: Page) -> bool:
         self.state = "waiting_qr"
@@ -308,6 +353,10 @@ class CampaignWorker:
                         )
                         break
 
+                    # Business-hours guard (Europe/Rome by default) for real sends
+                    if execution_mode == "auto_send" and not await self._ensure_business_hours():
+                        break
+
                     lead_id = int(lead["id"])
                     phone = str(lead["cleaned_phone"])
                     name = str(lead.get("business_name") or phone)
@@ -315,6 +364,20 @@ class CampaignWorker:
 
                     self.current_lead_id = lead_id
                     self.current_lead_name = name
+
+                    # Global suppression: never message unsubscribed numbers
+                    if self.db.is_suppressed(phone):
+                        self.db.update_lead_status(
+                            lead_id, "Suppressed", error_message="Unsubscribed / suppressed number"
+                        )
+                        self.db.log_send_audit(
+                            lead_id, phone, "playwright", "suppressed", detail="On suppression list"
+                        )
+                        self.log(
+                            f"{name} (+{phone}) -> Suppressed (unsubscribed). Skipped.", "WARN"
+                        )
+                        continue
+
                     self.db.update_lead_status(lead_id, "Sending...")
                     self.log(f"[{idx + 1}/{len(leads)}] Opening chat for {name} (+{phone})...")
 
@@ -410,3 +473,177 @@ class CampaignWorker:
                     await context.close()
                 except Exception:
                     pass
+
+    async def _run_api(
+        self,
+        campaign_id: int,
+        execution_mode: str,
+        min_delay: int,
+        max_delay: int,
+        batch_size: int,
+        daily_cap: int,
+        headless: bool = False,
+    ) -> None:
+        """Campaign runner for API-backed providers (WaAPI).
+
+        Mirrors the Playwright runner's guardrails: randomized delays, batch
+        cooldowns, daily cap, business-hours guard, pause/resume, emergency
+        stop and the global suppression list — plus a full send audit trail.
+        """
+        del headless  # API sends do not use a browser
+        self.db.update_campaign_status(campaign_id, "running")
+        leads = [
+            l
+            for l in self.db.get_campaign_leads(campaign_id)
+            if l.get("included") and l.get("status") == "Queued" and l.get("cleaned_phone")
+        ]
+
+        if not leads:
+            self.log("No queued leads eligible for execution.", "WARN")
+            self.db.update_campaign_status(campaign_id, "completed")
+            self.state = "completed"
+            return
+
+        try:
+            provider = get_provider("waapi")
+            conn_status = await provider.get_status()
+            if not conn_status.ok:
+                self.log(f"WaAPI not ready: {conn_status.detail}", "ERROR")
+                self.db.update_campaign_status(campaign_id, "error")
+                self.state = "error"
+                return
+            self.log(f"WaAPI connection OK — {conn_status.detail}.")
+            self.state = "running"
+
+            for idx, lead in enumerate(leads):
+                if self._stop_requested:
+                    break
+                await self._pause_event.wait()
+                if self._stop_requested:
+                    break
+
+                # Enforce daily cap on actual sends/drafts
+                sent_today = self.db.get_sent_today_count()
+                if execution_mode in ("auto_send", "draft") and sent_today >= daily_cap:
+                    self.log(
+                        f"Daily cap reached ({sent_today}/{daily_cap}). Stopping campaign safely.",
+                        "WARN",
+                    )
+                    break
+
+                # Business-hours guard (Europe/Rome by default) for real sends
+                if execution_mode == "auto_send" and not await self._ensure_business_hours():
+                    break
+
+                lead_id = int(lead["id"])
+                phone = str(lead["cleaned_phone"])
+                name = str(lead.get("business_name") or phone)
+                msg = str(lead.get("italian_message") or "")
+
+                self.current_lead_id = lead_id
+                self.current_lead_name = name
+
+                # Global suppression: never message unsubscribed numbers
+                if self.db.is_suppressed(phone):
+                    self.db.update_lead_status(
+                        lead_id, "Suppressed", error_message="Unsubscribed / suppressed number"
+                    )
+                    self.db.log_send_audit(
+                        lead_id, phone, provider.name, "suppressed", detail="On suppression list"
+                    )
+                    self.log(f"{name} (+{phone}) -> Suppressed (unsubscribed). Skipped.", "WARN")
+                    continue
+
+                self.db.update_lead_status(lead_id, "Sending...")
+                self.log(f"[{idx + 1}/{len(leads)}] Sending to {name} (+{phone}) via WaAPI...")
+
+                try:
+                    if execution_mode == "verify_only":
+                        registered = await provider.is_registered(phone)
+                        if registered is True:
+                            self.db.update_lead_status(lead_id, "Verified")
+                            self.log(f"{name} (+{phone}) -> Active on WhatsApp (verified).")
+                        elif registered is False:
+                            self.db.update_lead_status(
+                                lead_id, "No WhatsApp",
+                                error_message="Number not registered on WhatsApp",
+                            )
+                            self.log(f"{name} (+{phone}) -> No WhatsApp.", "WARN")
+                        else:
+                            self.db.update_lead_status(
+                                lead_id, "Failed", error_message="WaAPI verification unavailable"
+                            )
+                            self.log(f"{name} (+{phone}) -> Verification unavailable.", "ERROR")
+                    elif execution_mode == "draft":
+                        self.db.update_lead_status(lead_id, "Drafted", record_history=True)
+                        self.db.log_send_audit(
+                            lead_id, phone, provider.name, "drafted", detail="Draft mode (not sent)"
+                        )
+                        self.log(f"{name} (+{phone}) -> Drafted (ready for review).")
+                        self.batch_counter += 1
+                    else:
+                        # Human-like pause before hitting the API
+                        await asyncio.sleep(random.uniform(1.0, 3.0))
+                        result = await provider.send_text(phone, msg)
+                        if result.ok:
+                            self.db.update_lead_status(lead_id, "Sent", record_history=True)
+                            self.db.log_send_audit(
+                                lead_id, phone, provider.name, "sent",
+                                message_id=result.message_id,
+                            )
+                            self.log(f"{name} (+{phone}) -> Sent successfully.")
+                            self.batch_counter += 1
+                        else:
+                            if result.status == "not_on_whatsapp":
+                                self.db.update_lead_status(
+                                    lead_id, "No WhatsApp",
+                                    error_message=result.error or "Number not registered on WhatsApp",
+                                )
+                                self.log(f"{name} (+{phone}) -> No WhatsApp.", "WARN")
+                            else:
+                                self.db.update_lead_status(
+                                    lead_id, "Failed", error_message=result.error[:180]
+                                )
+                                self.log(f"{name} (+{phone}) -> Failed: {result.error}", "ERROR")
+                            self.db.log_send_audit(
+                                lead_id, phone, provider.name, result.status, detail=result.error
+                            )
+                except Exception as exc:
+                    self.db.update_lead_status(lead_id, "Failed", error_message=str(exc)[:180])
+                    self.db.log_send_audit(
+                        lead_id, phone, provider.name, "error", detail=str(exc)[:180]
+                    )
+                    self.log(f"{name} (+{phone}) -> Error: {exc}", "ERROR")
+
+                # Check batch cooldown (only if more leads remain)
+                if idx < len(leads) - 1 and not self._stop_requested:
+                    if self.batch_counter > 0 and self.batch_counter % batch_size == 0:
+                        cooldown_sec = random.randint(180, 300)
+                        self.state = "cooldown"
+                        self.log(
+                            f"Batch limit ({batch_size}) reached. Anti-ban cooldown for "
+                            f"{cooldown_sec // 60}m {cooldown_sec % 60}s.",
+                            "WARN",
+                        )
+                        ok = await self._sleep_interruptible(cooldown_sec, track_cooldown=True)
+                        if not ok:
+                            break
+                        self.state = "running"
+                    else:
+                        delay = random.randint(min_delay, max_delay)
+                        self.log(f"Waiting {delay}s before next lead...")
+                        ok = await self._sleep_interruptible(delay)
+                        if not ok:
+                            break
+
+            final_status = "stopped" if self._stop_requested else "completed"
+            self.db.update_campaign_status(campaign_id, final_status)
+            self.state = "completed" if final_status == "completed" else "idle"
+            self.current_lead_id = None
+            self.current_lead_name = ""
+            self.log(f"Campaign #{campaign_id} finished with status: {final_status}.")
+
+        except Exception as exc:
+            self.log(f"WaAPI campaign error: {exc}", "ERROR")
+            self.db.update_campaign_status(campaign_id, "error")
+            self.state = "error"

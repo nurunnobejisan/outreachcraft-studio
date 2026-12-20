@@ -18,6 +18,7 @@ from app.booking import record_click_and_get_destination
 from app.config import AppSettings, AUDITS_DIR, DB_PATH, SESSION_DIR, STATIC_DIR
 from app.database import Database
 from app.email_fallback import send_fallback_email_for_lead
+from app.envfile import set_env_value
 from app.exporter import export_leads_csv, export_leads_xlsx
 from app.inbox import generate_copilot_drafts
 from app.logging_config import logger
@@ -29,9 +30,12 @@ from app.personalizer import (
     detect_service_angle,
     generate_italian_pitch,
 )
+from app.providers import active_provider_name, get_provider, provider_catalog
+from app.providers.waapi import normalize_e164
 from app.scheduler import FollowUpScheduler, is_within_business_hours
 from app.sentiment import process_incoming_reply
 from app.sheets_sync import sync_google_sheet_two_way
+from app.waapi_webhook import handle_waapi_webhook
 from app.webhooks import dispatch_webhook
 from app.worker import CampaignWorker
 
@@ -540,6 +544,103 @@ async def test_webhook() -> Dict[str, Any]:
         event_name="webhook.test",
         payload={"message": "OutreachCraft Studio v3 webhook check"},
     )
+
+
+# ── WhatsApp Send Providers (Playwright worker / WaAPI) ──────────────────────
+class ProviderSelectRequest(BaseModel):
+    provider: str
+
+
+class TestSendRequest(BaseModel):
+    phone: str = Field(min_length=7, max_length=32)
+    message: str = Field(default="OutreachCraft Studio test message", max_length=1000)
+
+
+@app.get("/api/providers")
+async def list_providers() -> Dict[str, Any]:
+    return {"active": active_provider_name(), "providers": provider_catalog()}
+
+
+@app.get("/api/providers/status")
+async def provider_connection_status() -> Dict[str, Any]:
+    provider = get_provider(worker=worker, session_dir=SESSION_DIR)
+    status = await provider.get_status()
+    return {
+        "active": status.provider,
+        "ok": status.ok,
+        "state": status.state,
+        "detail": status.detail,
+        "extra": status.extra,
+    }
+
+
+@app.post("/api/providers/select")
+async def select_provider(req: ProviderSelectRequest) -> Dict[str, Any]:
+    name = req.provider.strip().lower()
+    if name not in ("playwright", "waapi"):
+        raise HTTPException(status_code=400, detail="Unsupported provider. Use 'playwright' or 'waapi'.")
+    # SEND_PROVIDER lives in .env only — persist the choice there and reload it.
+    set_env_value("SEND_PROVIDER", name)
+    db.log_event("provider_changed", f"Send provider changed to '{name}' from the settings UI.")
+    return {"active": active_provider_name(), "providers": provider_catalog()}
+
+
+@app.post("/api/providers/test-send")
+async def provider_test_send(req: TestSendRequest) -> Dict[str, Any]:
+    phone = normalize_e164(req.phone)
+    if len(phone) < 7:
+        raise HTTPException(status_code=400, detail="Invalid phone number.")
+    if db.is_suppressed(phone):
+        raise HTTPException(
+            status_code=409,
+            detail="This number is on the suppression list (unsubscribed) and cannot be messaged.",
+        )
+
+    provider = get_provider(worker=worker, session_dir=SESSION_DIR)
+    result = await provider.send_text(phone, req.message)
+    db.log_send_audit(
+        None,
+        phone,
+        provider.name,
+        "sent" if result.ok else result.status,
+        message_id=result.message_id,
+        detail="test send",
+    )
+    return {
+        "ok": result.ok,
+        "provider": result.provider,
+        "status": result.status,
+        "message_id": result.message_id,
+        "error": result.error,
+    }
+
+
+# ── Inbound WaAPI Webhook (delivery status + incoming replies) ───────────────
+@app.post("/api/webhooks/waapi")
+async def waapi_inbound_webhook(payload: Dict[str, Any]) -> Dict[str, Any]:
+    result = await handle_waapi_webhook(db, payload)
+    if result.get("status") == "rejected":
+        raise HTTPException(status_code=400, detail=result.get("detail", "Webhook rejected"))
+    return result
+
+
+# ── Global Suppression List & Send Audit ─────────────────────────────────────
+@app.get("/api/suppression")
+async def list_suppression() -> Dict[str, Any]:
+    return {"suppressions": db.list_suppressions()}
+
+
+@app.delete("/api/suppression/{phone}")
+async def delete_suppression(phone: str) -> Dict[str, Any]:
+    removed = db.remove_suppression(phone)
+    if removed:
+        db.log_event("suppression_removed", f"+{phone} removed from the suppression list.")
+    return {"removed": removed}
+
+
+@app.get("/api/sends/audit")
+async def send_audit(limit: int = 100) -> Dict[str, Any]:
+    return {"audit": db.list_send_audit(limit=min(max(limit, 1), 500))}
 
 
 # ── WhatsApp Story Studio ────────────────────────────────────────────────────

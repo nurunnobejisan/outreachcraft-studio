@@ -28,10 +28,16 @@ KEYWORD_RULES = (
             r"\bnon\s+contattatemi\b",
             r"\bcancellatemi\b",
             r"\brimuovetemi\b",
+            r"\bnon\s+(mi\s+)?scriv",
             r"\bstop\b",
             r"\bbasta\b",
             r"\bspam\b",
             r"\bblocc",
+            r"\bunsubscrib",
+            r"\bopt[\s-]?out\b",
+            r"\bremove\s+me\b",
+            r"\bdo\s+not\s+(contact|message|call)\b",
+            r"\bnessun\s+altro\s+messaggio\b",
         ],
     ),
     (
@@ -104,6 +110,24 @@ def classify_sentiment_fallback(reply_text: str) -> str:
             if re.search(pat, text, flags=re.IGNORECASE):
                 return label
     return "Question"
+
+
+def is_unsubscribe_request(reply_text: str) -> bool:
+    """True when a reply explicitly asks to stop / unsubscribe (IT + EN keywords)."""
+    text = (reply_text or "").strip().lower()
+    if not text:
+        return False
+
+    # Bare keywords: a single-word "STOP" / "UNSUBSCRIBE" reply.
+    if re.fullmatch(r"[\s.!?,;:_-]*(stop|unsubscribe|unsub|opt-?out|cancellami|cancellatemi|smetti|basta)[\s.!?,;:_-]*", text):
+        return True
+
+    for label, patterns in KEYWORD_RULES:
+        if label != "Unsubscribe":
+            continue
+        if any(re.search(pat, text, flags=re.IGNORECASE) for pat in patterns):
+            return True
+    return False
 
 
 async def classify_sentiment_ollama(
