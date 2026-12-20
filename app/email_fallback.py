@@ -68,14 +68,18 @@ def _is_valid_contact_email(email: str) -> bool:
 
 async def scrape_website_email(website_url: str, timeout: float = 6.0) -> Optional[str]:
     """Fetch a business homepage and /contatti or /contact page to find a public email."""
+    from app.validation import is_safe_external_url
+
     url = (website_url or "").strip()
     if not url:
         return None
-    if not url.startswith(("http://", "https://")):
+    if "://" not in url:
         url = f"https://{url}"
+    if not is_safe_external_url(url):
+        return None
 
     candidates = [url, urljoin(url, "/contatti"), urljoin(url, "/contact")]
-    headers = {"User-Agent": "OutreachCraftStudio/2.0 (Business Contact Finder)"}
+    headers = {"User-Agent": "OutreachCraftStudio/3.0 (Business Contact Finder)"}
 
     try:
         async with httpx.AsyncClient(timeout=timeout, follow_redirects=True, headers=headers) as client:

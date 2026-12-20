@@ -149,8 +149,15 @@ async def update_settings(payload: Dict[str, Any]) -> Dict[str, Any]:
 # ── Upload / Preview / Campaign Start ────────────────────────────────────────
 @app.post("/api/upload")
 async def upload_file(file: UploadFile = File(...)) -> Dict[str, Any]:
-    filename = file.filename or "leads.csv"
+    from app.validation import validate_upload_file
+
+    raw_name = file.filename or "leads.csv"
     content = await file.read()
+    ok, result_name_or_err = validate_upload_file(raw_name, len(content))
+    if not ok:
+        raise HTTPException(status_code=400, detail=result_name_or_err)
+    filename = result_name_or_err
+
     try:
         df = load_dataframe(content, filename)
     except Exception as exc:
