@@ -2,9 +2,10 @@
 wa_session/
 wa_sessions/
 
-# Generated 1-page mini-audit PDFs & WhatsApp stories
+# Generated 1-page mini-audit PDFs, WhatsApp stories & logs
 audits/
 stories/
+logs/
 
 # Local SQLite databases
 *.db

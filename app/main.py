@@ -20,6 +20,8 @@ from app.database import Database
 from app.email_fallback import send_fallback_email_for_lead
 from app.exporter import export_leads_csv, export_leads_xlsx
 from app.inbox import generate_copilot_drafts
+from app.logging_config import logger
+from app.middleware import SecurityAndTracingMiddleware
 from app.parser import auto_detect_columns, load_dataframe, parse_leads_from_dataframe
 from app.pdf_audit import generate_italian_audit_pdf
 from app.personalizer import (
@@ -41,12 +43,15 @@ followup_scheduler = FollowUpScheduler(db=db)
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
+    logger.info("OutreachCraft Studio v3 starting up...")
     followup_scheduler.start()
     yield
     followup_scheduler.shutdown()
+    logger.info("OutreachCraft Studio v3 shut down cleanly.")
 
 
 app = FastAPI(title="OutreachCraft Studio v3", version="3.0.0", lifespan=lifespan)
+app.add_middleware(SecurityAndTracingMiddleware)
 
 # In-memory cache of the most recently uploaded spreadsheet for column remapping.
 _uploaded_cache: Dict[str, Any] = {"filename": "", "df": None, "columns": []}
@@ -107,7 +112,7 @@ async def health() -> Dict[str, Any]:
     ollama_ok = await check_ollama_health(cfg.ollama_url)
     return {
         "status": "ok",
-        "version": "2.0.0",
+        "version": "3.0.0",
         "ollama_online": ollama_ok,
         "ollama_model": cfg.ollama_model,
         "sent_today": db.get_sent_today_count(),
