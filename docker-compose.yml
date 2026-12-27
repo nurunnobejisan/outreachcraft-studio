@@ -1,0 +1,17 @@
+services:
+  outreachcraft:
+    build: .
+    container_name: outreachcraft-studio
+    restart: unless-stopped
+    ports:
+      - "8000:8000"
+    env_file:
+      - path: .env
+        required: false
+    volumes:
+      - ./outreach.db:/app/outreach.db
+      - ./wa_session:/app/wa_session
+      - ./audits:/app/audits
+      - ./stories:/app/stories
+      - ./logs:/app/logs
+      - ./backups:/app/backups
